@@ -10,6 +10,6 @@ permissions:
 
 jobs:
   lint:
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@b44b1c109c96ee8d30ae6d56244d579986685516 # v1.9.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@2a1a22eff0d6f9549fa95f815590be0127f7b088 # v1.10.0
     permissions:
       contents: read   # checkout only
