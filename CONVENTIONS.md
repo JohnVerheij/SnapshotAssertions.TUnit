@@ -34,13 +34,27 @@ no sync-over-async. Every async public API accepts `CancellationToken cancellati
 as its **last** parameter (additive overload where the existing API didn't); defaulting to `default`
 keeps existing call-sites unaffected. A wait whose only bound is the token takes it as a required
 parameter instead (see [Waiting: event-driven first](#waiting-event-driven-first)). The parameter is always named `cancellationToken` (never `ct`).
-Only the `CancellationToken` may carry a default in a given overload: any other optional parameter is
-expressed as a separate, shorter overload (each token-last), never as a second default that overlaps a
-shorter overload, so a positional `(..., cancellationToken)` call binds with no named argument and no
-CS0121 ambiguity. **Generator limit:** where TUnit's source generator would emit two
-`(receiver, CancellationToken)` overloads on different receiver types (a CS0111 duplicate, since C#
-ignores generic constraints when comparing signatures), the overload-pair is not applied - the
-leading-optional-then-token shape stays and a named `cancellationToken:` argument is accepted there.
+A token passed as the last positional argument, `(..., cancellationToken)`, binds with no named argument
+and no CS0121 ambiguity, also when the method has other optional parameters before the token:
+
+- **An assertion that TUnit's source generator emits:** the full form keeps every default it has. Each
+  shorter form is written by hand in the generated partial class: the token is required,
+  `[OverloadResolutionPriority(-1)]` keeps every call that compiled before bound to the full form, and it
+  returns the full form's assertion class. Taking the defaults off the full form instead breaks calls that
+  name an argument (`MatchesProblemDetails(400, detail: "x")`), and a positional `default` can bind to a
+  shorter form and silently drop an asserted field. C# ignores generic constraints when it compares
+  signatures (CS0111), so of two shorter forms on different receiver types at most one is generic; the
+  other takes the `IAssertionSource<T>` of its own type.
+  This needs earlier optional parameters that cannot hold a token. An `object?` or a type parameter can: the
+  priority then binds the token to that parameter, and the call runs without it. Such a parameter gets no default;
+  where a published method already gives it one, the caller names the token.
+- **Any other method:** only the token carries a default in a given overload. Another optional parameter
+  is a separate, shorter overload (each token-last), never a second default that overlaps it.
+
+A change of this kind is checked by compiling the call shapes of the published version against it: each call binds
+to the same form as before. The CHANGELOG lists what still breaks: a method group whose delegate type the compiler
+infers (`var check = Assert.That(x).M;`), and calls that become ambiguous in a project below C# 13, where the
+compiler ignores the priority.
 
 For polling, looping, or internal-timeout APIs, the additional rules are:
 
@@ -126,6 +140,13 @@ Required-public types (CRTP base classes that exist only to satisfy TUnit's
 `[EditorBrowsable(EditorBrowsableState.Never)]` and documented as
 "not for external derivation." They appear in the public API surface for binary-compat
 reasons but are hidden from IntelliSense.
+
+## Modifiers return the same assertion
+
+A modifier (`WithX(...)` and other calls that refine an assertion) changes the assertion it is called on and
+returns `this`. It never builds a new assertion on the same context: TUnit gives the `.And`/`.Or` link to the
+assertion built right after it and then clears it, so a second assertion built on that context runs without the
+assertion before `.And`/`.Or`. After `.And` that is a false pass, after `.Or` a false failure.
 
 ## Namespace strategy
 
