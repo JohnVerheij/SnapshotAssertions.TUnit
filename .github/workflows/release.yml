@@ -19,7 +19,7 @@ jobs:
     # Shared family release build: every CI gate on the exact packages that ship, plus the version gate,
     # release notes, SBOM, VEX and SHA256SUMS. It can only read the repository, so build and test code never
     # runs next to a publishing credential. See https://github.com/JohnVerheij/assertions-ci.
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@f08dc9448c38f49fac93dd776f3f8c0d3cf9e3d7 # v1.11.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@78e8eb4b80debe97a4c02744bdb8d332f8fb5e7e # v1.12.0
     with:
       package: SnapshotAssertions
       expected-package-files: |
@@ -48,7 +48,7 @@ jobs:
       url: https://www.nuget.org/packages/SnapshotAssertions/
     steps:
       - name: Publish
-        uses: JohnVerheij/assertions-ci/.github/actions/package-publish@f08dc9448c38f49fac93dd776f3f8c0d3cf9e3d7 # v1.11.0
+        uses: JohnVerheij/assertions-ci/.github/actions/package-publish@78e8eb4b80debe97a4c02744bdb8d332f8fb5e7e # v1.12.0
         with:
           package: SnapshotAssertions
           version: ${{ needs.build.outputs.version }}
