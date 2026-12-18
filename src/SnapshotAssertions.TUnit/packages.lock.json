@@ -63,15 +63,15 @@
       },
       "TUnit.Assertions": {
         "type": "Direct",
-        "requested": "[1.95.0, )",
-        "resolved": "1.95.0",
-        "contentHash": "vyvX00A0MmLp5EurrcWHXCT19VGMlx+iSSlGrrt9CWCmmJn2Jeg6bGOVglG5O4HfxO5zBiw9TzxdSGv9JUtp5w=="
+        "requested": "[1.95.3, )",
+        "resolved": "1.95.3",
+        "contentHash": "JwdiW2+Z91w8+HUUt02uTPxsrvBsmoEoKUBMAZueKDaloXQx6M4aL3SldfWDiixFqnwnzmKdPczTXsQJyy6T0g=="
       },
       "TUnit.Core": {
         "type": "Direct",
-        "requested": "[1.95.0, )",
-        "resolved": "1.95.0",
-        "contentHash": "EnF8eiDnNgPNrFk1MmB34A4h/I7BYcLkI2Z5CGs3dANyeo9czA8Qt0lEWGKx+75VvcvrBHizYldY0v8snvNacQ=="
+        "requested": "[1.95.3, )",
+        "resolved": "1.95.3",
+        "contentHash": "HroaZhLBRE4pnuYMvKdMv4KDABOAnLSrd8FpArEQFsZwbZmP8FQDfYk/dLzs/nDsAvhpAmbWUSrc+HpUrN5dDA=="
       },
       "Microsoft.Build.Tasks.Git": {
         "type": "Transitive",
@@ -157,15 +157,15 @@
       },
       "TUnit.Assertions": {
         "type": "Direct",
-        "requested": "[1.95.0, )",
-        "resolved": "1.95.0",
-        "contentHash": "vyvX00A0MmLp5EurrcWHXCT19VGMlx+iSSlGrrt9CWCmmJn2Jeg6bGOVglG5O4HfxO5zBiw9TzxdSGv9JUtp5w=="
+        "requested": "[1.95.3, )",
+        "resolved": "1.95.3",
+        "contentHash": "JwdiW2+Z91w8+HUUt02uTPxsrvBsmoEoKUBMAZueKDaloXQx6M4aL3SldfWDiixFqnwnzmKdPczTXsQJyy6T0g=="
       },
       "TUnit.Core": {
         "type": "Direct",
-        "requested": "[1.95.0, )",
-        "resolved": "1.95.0",
-        "contentHash": "EnF8eiDnNgPNrFk1MmB34A4h/I7BYcLkI2Z5CGs3dANyeo9czA8Qt0lEWGKx+75VvcvrBHizYldY0v8snvNacQ=="
+        "requested": "[1.95.3, )",
+        "resolved": "1.95.3",
+        "contentHash": "HroaZhLBRE4pnuYMvKdMv4KDABOAnLSrd8FpArEQFsZwbZmP8FQDfYk/dLzs/nDsAvhpAmbWUSrc+HpUrN5dDA=="
       },
       "Microsoft.Build.Tasks.Git": {
         "type": "Transitive",
