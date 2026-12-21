@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The line-ending hint** of a mismatch whose content differs only in line endings (`LineDiffRenderer.Render`, and so `MatchesSnapshot()` with `LineEndingMode = Ordinal`) now says that a snapshot compares line endings only under `Ordinal` and that the default ignores them.
 - **`SnapshotMatchOutcome`** documentation now covers inline snapshots: `NoBaseline` also means a call without an expected value, `Accepted` also a rewritten literal.
 - **`MatchesSnapshot()`**, **`MatchesSnapshotFile()`** and the renderer forms of **`MatchesSnapshot`** pass the running test's cancellation token to the file access, as `MatchesDocumentBlock()` does, so a test timeout also ends a retry on a shared file.
+- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.87.12 to 1.95.9.
 
 ## [0.11.0] - 2026-11-24: generated blocks in documents
 
