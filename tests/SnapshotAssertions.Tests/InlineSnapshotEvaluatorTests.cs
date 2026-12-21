@@ -801,6 +801,8 @@ internal sealed class InlineSnapshotEvaluatorTests
     [Arguments("var s = $\"{Check(\r\n            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
     [Arguments("var s = $\"{Check(\r            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
     [Arguments("var s = $\"{Check(\u2028            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"{Check(Assert.That(x).\\u004D(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
+    [Arguments("var s = $\"{Check(Assert.That(x).M\u200B(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
     public async Task Accept_CallInAnInterpolationHole_Refused(string statements, int line, CancellationToken ct)
     {
         var path = await SourceAsync(Method_(statements), ct);
@@ -865,6 +867,29 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         await Assert.That((await AcceptAsync("b", path, 11, "\"a\"", ct)).Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Assert.That(x).M(\"b\");");
+    }
+
+    /// <summary>A call whose method name the compiler reads as the method's (a Unicode escape, or a format character it
+    /// drops), or with a byte order mark or end-of-file character before its parenthesis (white space to the compiler),
+    /// is a call like the others: next to a plain call with the same expected value on its line, accept mode
+    /// refuses as for two such calls instead of rewriting the plain one.</summary>
+    /// <param name="name">The method's name as written.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("\\u004D")]
+    [Arguments("M\\u00AD")]
+    [Arguments("M\u200B")]
+    [Arguments("M \uFEFF")]
+    [Arguments("M\u001A")]
+    public async Task Accept_EscapedNameNextToAPlainCall_Refused(string name, CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x)." + name + "(\"a\"); Assert.That(y).M(\"a\");"), ct);
+        var before = await File.ReadAllTextAsync(path, ct);
+
+        var exception = await Assert.That(async () => await AcceptAsync("b", path, 5, "\"a\"", ct)).Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value");
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(before);
     }
 
     /// <summary>Two identical calls on a line in a property, whose member has no body to tell them apart by, are

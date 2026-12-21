@@ -28,8 +28,10 @@ namespace SnapshotAssertions;
 /// written (the link would become a file): accept mode refuses it, and the caller passes the path of the file it leads
 /// to. Accepting evaluations of one document run one at a time, within a process and across processes (such as the test
 /// processes of the target frameworks of one <c>dotnet test</c> run), so that blocks of one document can be accepted in
-/// parallel. The cross-process lock is a file in a folder of the temporary folder named after the user
-/// (<c>SnapshotAssertions-&lt;user&gt;</c>), kept for the next evaluation; an evaluation waits up to about 30 seconds
+/// parallel. The cross-process lock is a file in the user's lock folder, kept for the next evaluation and shared with
+/// inline snapshots in the same file: on Linux and macOS <c>SnapshotAssertions</c> in the user's cache folder
+/// (<c>$XDG_CACHE_HOME</c>, else <c>~/.cache</c>), for its user only, and on Windows, or when no cache folder can be
+/// written, <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder. An evaluation waits up to about 30 seconds
 /// while another process holds it. An evaluation outside accept mode only reads, and takes no lock.</para>
 /// </remarks>
 public static class DocumentBlockEvaluator

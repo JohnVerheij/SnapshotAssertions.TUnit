@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 
 namespace SnapshotAssertions;
 
@@ -260,7 +262,8 @@ internal static class InlineSnapshotLocator
         => token.Kind is CSharpTokenKind.Punctuation && text[token.Start] == c;
 
     /// <summary>Returns whether a token is an identifier with a given name, written with or without the escaping
-    /// <c>@</c> (<c>@MatchesInlineSnapshot</c> calls the same method).</summary>
+    /// <c>@</c> and with any of its characters as a Unicode escape (<c>@MatchesInlineSnapshot</c> and
+    /// <c>MatchesInline\u0053napshot</c> call the same method).</summary>
     /// <param name="text">The source.</param>
     /// <param name="token">The token.</param>
     /// <param name="word">The name.</param>
@@ -271,11 +274,62 @@ internal static class InlineSnapshotLocator
             return false;
 
         var span = text.AsSpan(token.Start, token.Length);
-        return (span.Length > 0 && span[0] is '@' ? span[1..] : span).SequenceEqual(word);
+        if (span[0] is '@')
+            span = span[1..];
+        return StartsWithName(span, word, out var length) && length == span.Length;
     }
 
-    /// <summary>Returns whether a token is a keyword: its text exactly, as <c>@null</c> is an identifier, not the
-    /// <see langword="null"/> keyword.</summary>
+    /// <summary>Returns whether a text starts with a name as the compiler reads one: any of its characters may be written
+    /// as a Unicode escape, and format characters (such as a soft hyphen or a zero-width space, written or escaped),
+    /// which the compiler drops from a name, may stand anywhere in it, also after it.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="length">The length of the name as written, when it matches.</param>
+    /// <returns><see langword="true"/> when the text starts with the name.</returns>
+    internal static bool StartsWithName(ReadOnlySpan<char> text, string name, out int length)
+    {
+        length = 0;
+        foreach (var expected in name)
+        {
+            int actual;
+            do
+            {
+                if (length >= text.Length)
+                    return false;
+                actual = NextCharacter(text, ref length);
+            }
+            while (IsFormat(actual));
+
+            if (actual != expected)
+                return false;
+        }
+
+        for (var next = length; next < text.Length && IsFormat(NextCharacter(text, ref next));)
+            length = next;
+        return true;
+    }
+
+    /// <summary>Reads the character at a position, written or as a Unicode escape, and moves past it.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="position">The position, moved past the character.</param>
+    /// <returns>The character as a code point.</returns>
+    private static int NextCharacter(ReadOnlySpan<char> text, ref int position)
+    {
+        var escape = CSharpSourceScanner.UnicodeEscapeLength(text, position);
+        var character = escape > 0 ? CSharpSourceScanner.UnicodeEscapeValue(text.Slice(position, escape)) : text[position];
+        position += Math.Max(escape, 1);
+        return character;
+    }
+
+    /// <summary>Returns whether a code point is a format character, which the compiler drops from a name.</summary>
+    /// <param name="character">The code point.</param>
+    /// <returns><see langword="true"/> for a format character.</returns>
+    private static bool IsFormat(int character)
+        => Rune.TryCreate(character, out var rune) && Rune.GetUnicodeCategory(rune) is UnicodeCategory.Format;
+
+    /// <summary>Returns whether a token is a keyword: its text exactly, as the compiler looks keywords up. Written with
+    /// <c>@</c>, a Unicode escape or a format character it is an identifier (<c>@null</c> is not the
+    /// <see langword="null"/> keyword).</summary>
     /// <param name="text">The source.</param>
     /// <param name="token">The token.</param>
     /// <param name="keyword">The keyword.</param>

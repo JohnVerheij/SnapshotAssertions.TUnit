@@ -222,7 +222,7 @@ internal sealed class CSharpSourceScannerTests
 
     /// <summary>A <c>#line</c> directive with a line number or a span renumbers lines; <c>#line default</c>, <c>#line
     /// hidden</c>, a bare <c>#line</c> and other directives do not, and the scan reports only directives outside
-    /// literals and comments.</summary>
+    /// literals and comments (after white space, a byte order mark or an end-of-file character).</summary>
     /// <param name="directive">The preprocessor line.</param>
     /// <param name="renumbers">Whether it renumbers lines.</param>
     /// <param name="ct">The test's token.</param>
@@ -238,11 +238,41 @@ internal sealed class CSharpSourceScannerTests
     {
         ct.ThrowIfCancellationRequested();
 
-        CSharpSourceScanner.TryScan("class C\n{\n" + directive + "\n}\n", out _, out _, out var asDirective);
+        CSharpSourceScanner.TryScan("class C\n{\n\uFEFF\u001A" + directive + "\n}\n", out _, out _, out var asDirective);
         CSharpSourceScanner.TryScan("class C\n{\n    string s = \"\"\"\n    " + directive + "\n    \"\"\"; /*\n" + directive + "\n*/\n}\n", out _, out _, out var inLiteralOrComment);
 
         await Assert.That(CSharpSourceScanner.RenumbersLines(directive)).IsEqualTo(renumbers);
         await Assert.That(asDirective).IsEqualTo(renumbers);
         await Assert.That(inLiteralOrComment).IsFalse();
+    }
+
+    /// <summary>A Unicode escape is part of an identifier, at its start, after <c>@</c> or inside it, and so are format
+    /// characters, combining marks and connecting characters; a backslash that does not start a whole escape is
+    /// not.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="identifier">The first token's text, an identifier.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("Matches\\u0049nline(", "Matches\\u0049nline")]
+    [Arguments("\\u0041bc.d", "\\u0041bc")]
+    [Arguments("@\\u0041b c", "@\\u0041b")]
+    [Arguments("a\\U00000042c;", "a\\U00000042c")]
+    [Arguments("ab\\u00G1", "ab")]
+    [Arguments("ab\\u00", "ab")]
+    [Arguments("ab\\x0041", "ab")]
+    [Arguments("Matches\u200BInline(", "Matches\u200BInline")]
+    [Arguments("a\u0301b\u203Fc d", "a\u0301b\u203Fc")]
+    [Arguments("a\u0903b c", "a\u0903b")]
+    [Arguments("\u2160x y", "\u2160x")]
+    [Arguments("Matches\uFEFFInline(", "Matches\uFEFFInline")]
+    [Arguments("\uFEFF\u001Aab c", "ab")]
+    public async Task UnicodeEscapesInIdentifiers(string text, string identifier, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        CSharpSourceScanner.TryScan(text, out var tokens, out _);
+
+        await Assert.That(tokens[0].Kind).IsEqualTo(CSharpTokenKind.Identifier);
+        await Assert.That(text[tokens[0].Start..tokens[0].End]).IsEqualTo(identifier);
     }
 }

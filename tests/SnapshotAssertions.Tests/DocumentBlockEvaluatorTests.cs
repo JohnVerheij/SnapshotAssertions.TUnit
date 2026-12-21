@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -343,8 +344,8 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(accepted.Outcome).IsEqualTo(DocumentBlockOutcome.Accepted);
     }
 
-    /// <summary>The lock file is in the temporary folder's <c>SnapshotAssertions-&lt;user&gt;</c> folder (a temporary
-    /// folder can be shared between users), and two spellings of a path that differ only in case share it.</summary>
+    /// <summary>The lock file is in the process's lock folder, and two spellings of a path that differ only in case share
+    /// it.</summary>
     [Test]
     public async Task LockFilePath_SharedAcrossCase(CancellationToken cancellationToken)
     {
@@ -354,7 +355,7 @@ internal sealed class DocumentBlockEvaluatorTests
         var lockPath = DocumentBlockEvaluator.LockFilePath(path);
 
         await Assert.That(lockPath).IsEqualTo(DocumentBlockEvaluator.LockFilePath(path.ToUpperInvariant()));
-        await Assert.That(Path.GetDirectoryName(lockPath)).IsEqualTo(Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + Environment.UserName));
+        await Assert.That(Path.GetDirectoryName(lockPath)).IsEqualTo(ExclusiveFileGate.LockFolder());
         await Assert.That(Path.GetFileName(lockPath)).Matches("^document-[0-9A-F]{32}\\.lock$");
         await Assert.That(DocumentBlockEvaluator.LockFilePath(path + "x")).IsNotEqualTo(lockPath);
     }
@@ -514,7 +515,8 @@ internal sealed class DocumentBlockEvaluatorTests
         }
     }
 
-    /// <summary>The lock folder is named after the account, else the <c>USER</c> variable, else <c>user</c>.</summary>
+    /// <summary>The lock folder in the temporary folder is named after the account, else the <c>USER</c> variable,
+    /// else <c>user</c>; the lock files are in the process's lock folder.</summary>
     [Test]
     public async Task LockFolder_NamedAfterTheUser(CancellationToken cancellationToken)
     {
@@ -524,8 +526,98 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(ExclusiveFileGate.UserName("", "bob")).IsEqualTo("bob");
         await Assert.That(ExclusiveFileGate.UserName("", "")).IsEqualTo("user");
         await Assert.That(ExclusiveFileGate.UserName("", null)).IsEqualTo("user");
-        await Assert.That(Path.GetFileName(Path.GetDirectoryName(DocumentBlockEvaluator.LockFilePath(Path.GetFullPath("doc.md")))))
-            .IsEqualTo("SnapshotAssertions-" + ExclusiveFileGate.UserName());
+        await Assert.That(ExclusiveFileGate.UserName()).IsNotEmpty();
+        await Assert.That(ExclusiveFileGate.TemporaryLockFolder("temporary", "alice")).IsEqualTo(Path.Combine("temporary", "SnapshotAssertions-alice"));
+        await Assert.That(Path.GetDirectoryName(DocumentBlockEvaluator.LockFilePath(Path.GetFullPath("doc.md")))).IsEqualTo(ExclusiveFileGate.LockFolder());
+    }
+
+    /// <summary>On Linux and macOS the lock folders to try are in the user's cache folder: <c>$XDG_CACHE_HOME</c> when it
+    /// is an absolute path, then <c>.cache</c> of a home folder that is an absolute path other than the root; none on
+    /// Windows.</summary>
+    [Test]
+    public async Task LockFolders_InTheUsersCacheFolder(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var home = CreateTempDirectory();
+        var cache = Path.Combine(home, "c");
+
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, cache, home))).IsEqualTo(Path.Combine(cache, "SnapshotAssertions") + "|" + Path.Combine(home, ".cache", "SnapshotAssertions"));
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, "relative", home))).IsEqualTo(Path.Combine(home, ".cache", "SnapshotAssertions"));
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "relative")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, "", "/")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home)).IsEmpty();
+    }
+
+    /// <summary>The first lock folder that can be created and written is used; one that cannot (a read-only cache folder,
+    /// or a folder another user left behind) gives way to the next, and the temporary folder comes last.</summary>
+    [Test]
+    public async Task LockFolder_FirstWritableCandidate(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var tried = new List<string>();
+        var temporary = Path.Combine("tmp", "SnapshotAssertions-alice");
+
+        await Assert.That(ExclusiveFileGate.ResolveLockFolder(["a", "b"], () => temporary, tried.Add)).IsEqualTo("a");
+        await Assert.That(ExclusiveFileGate.ResolveLockFolder(["a", "b"], () => temporary, folder => Fail(folder, "a", new UnauthorizedAccessException("Read-only.")))).IsEqualTo("b");
+        await Assert.That(ExclusiveFileGate.ResolveLockFolder(["a", "b"], () => temporary, static _ => throw new IOException("A file."))).IsEqualTo(temporary);
+        await Assert.That(ExclusiveFileGate.ResolveLockFolder([], () => temporary, tried.Add)).IsEqualTo(temporary);
+        await Assert.That(ExclusiveFileGate.ResolveLockFolder(["a"], static () => throw new InvalidOperationException("Not needed."), static _ => { })).IsEqualTo("a");
+        await Assert.That(tried).IsEquivalentTo(["a"]);
+
+        static void Fail(string folder, string failing, Exception exception)
+        {
+            if (string.Equals(folder, failing, StringComparison.Ordinal))
+                throw exception;
+        }
+    }
+
+    /// <summary>A lock folder candidate is created and written once to check it, leaving nothing behind; with Unix file
+    /// modes it is for its user only.</summary>
+    [Test]
+    public async Task LockFolder_CreateWritable_LeavesNothingBehind(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var folder = Path.Combine(CreateTempDirectory(), "SnapshotAssertions");
+
+        ExclusiveFileGate.CreateWritable(folder);
+
+        await Assert.That(Directory.EnumerateFileSystemEntries(folder)).IsEmpty();
+        if (!OperatingSystem.IsWindows())
+            await Assert.That(File.GetUnixFileMode(folder)).IsEqualTo(PrivateFolder);
+    }
+
+    /// <summary>A lock folder is created for its user only and written once to check it, leaving nothing behind; in a
+    /// read-only cache folder it cannot be, so the next folder is used, and the temporary folder when none is left.</summary>
+    [Test]
+    public async Task LockFolder_ReadOnlyCacheFolder_UsesTheNextFolder(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            Skip.Test("Unix file modes, and a process that they bind.");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var writable = Path.Combine(CreateTempDirectory(), "SnapshotAssertions");
+        var readOnly = CreateTempDirectory();
+        File.SetUnixFileMode(readOnly, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var temporary = Path.Combine(CreateTempDirectory(), "SnapshotAssertions-alice");
+
+            var used = ExclusiveFileGate.ResolveLockFolder([Path.Combine(readOnly, "SnapshotAssertions"), writable], () => temporary, ExclusiveFileGate.CreateWritable);
+            var fallback = ExclusiveFileGate.ResolveLockFolder([Path.Combine(readOnly, "SnapshotAssertions")], () => temporary, ExclusiveFileGate.CreateWritable);
+
+            await Assert.That(used).IsEqualTo(writable);
+            await Assert.That(fallback).IsEqualTo(temporary);
+            await Assert.That(File.GetUnixFileMode(writable)).IsEqualTo(PrivateFolder);
+            await Assert.That(Directory.EnumerateFileSystemEntries(writable)).IsEmpty();
+        }
+        finally
+        {
+            File.SetUnixFileMode(readOnly, PrivateFolder);
+        }
     }
 
     /// <summary>With Unix file modes the lock folder, which holds copies of source files, is private: a new one is

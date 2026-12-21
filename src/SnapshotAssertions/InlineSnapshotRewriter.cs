@@ -409,8 +409,8 @@ internal static class InlineSnapshotRewriter
         return null;
     }
 
-    /// <summary>Returns whether the method's name is in an interpolated string on the recorded line: the line of each
-    /// occurrence, counting the line breaks before it as the scanner does.</summary>
+    /// <summary>Returns whether the method's name is in an interpolated string on the recorded line, also with Unicode
+    /// escapes in it: the line of each occurrence, counting the line breaks before it as the scanner does.</summary>
     /// <param name="text">The interpolated string.</param>
     /// <param name="line">The line it starts on.</param>
     /// <param name="site">The call's site.</param>
@@ -420,7 +420,7 @@ internal static class InlineSnapshotRewriter
         var occurrenceLine = line;
         for (var i = 0; i < text.Length && occurrenceLine <= site.LineNumber; i++)
         {
-            if (occurrenceLine == site.LineNumber && text[i..].StartsWith(site.MethodName, StringComparison.Ordinal))
+            if (occurrenceLine == site.LineNumber && InlineSnapshotLocator.StartsWithName(text[i..], site.MethodName, out _))
                 return true;
             if (CSharpSourceScanner.EndsLine(text, i))
                 occurrenceLine++;

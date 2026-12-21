@@ -912,14 +912,15 @@ order mark (a source file is read as UTF-8, or as UTF-16 or UTF-32 when it start
 write goes through a temporary file in the same folder that then replaces the source file.
 
 A test project with two target frameworks runs each test in two processes at once. Accepting evaluations of one source
-file run one at a time, within a test process and across test processes, through a lock file in a folder of the
-temporary folder named after the user (`SnapshotAssertions-<user>`). It is the lock file of
-[document blocks](#generated-blocks-in-documents) too, so a document block and an inline snapshot in one file wait for
-each other: an evaluation waits up to about 30 seconds while another process holds it, then throws an `IOException`,
-and it observes the test's cancellation token. On Linux and macOS, where the temporary folder is shared between users,
-the folder is created for its user only (mode `700`), as it holds the copies of compiled source files; a folder that
-others can read is made so, and one that is a link, or that cannot be made private because it belongs to another user,
-is refused with an `IOException`. A call that the other process
+file run one at a time, within a test process and across test processes, through a lock file in the user's lock folder.
+It is the lock file of [document blocks](#generated-blocks-in-documents) too, so a document block and an inline snapshot
+in one file wait for each other: an evaluation waits up to about 30 seconds while another process holds it, then throws
+an `IOException`, and it observes the test's cancellation token. The lock folder holds the copies of compiled source
+files too. On Linux and macOS it is `SnapshotAssertions` in the user's cache folder (`$XDG_CACHE_HOME`, else
+`~/.cache`), where no other user can create a folder, created for its user only (mode `700`) and checked by writing a
+file once. On Windows, and when no cache folder can be created and written, it is `SnapshotAssertions-<user>` in the
+temporary folder. On Linux and macOS a lock folder that others can read is made private, and one that is a link, or
+that cannot be made private because it belongs to another user, is refused with an `IOException`. A call that the other process
 already rewrote with the same value is up to date: the assertion passes without a write.
 
 A build that maps source paths (`ContinuousIntegrationBuild=true`, or a `PathMap`) records them as, for example,
@@ -1081,8 +1082,10 @@ The document carries the two marker lines, and the block between them:
   that is itself a symbolic link is compared, but accept mode throws an `IOException` for it rather than turn the link
   into a file: pass the path of the file it leads to. Accepting evaluations of one document run one at a time, within
   a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
-  lock file in a folder of the temporary folder named after the user (`SnapshotAssertions-<user>`, for its user only
-  on Linux and macOS), which inline snapshots in the same file share; an evaluation waits up to about 30 seconds while
+  lock file in the user's lock folder (`SnapshotAssertions` in the user's cache folder on Linux and macOS,
+  `SnapshotAssertions-<user>` in the temporary folder on Windows; see
+  [inline snapshots](#writing-and-accepting-an-inline-snapshot) for the details),
+  which inline snapshots in the same file share; an evaluation waits up to about 30 seconds while
   another process holds it, then throws an `IOException`, and it observes the test's cancellation token. The lock file
   stays for the next evaluation.
 - **No block, no write.** A document that does not exist, that has no begin marker line, that has it on more than one

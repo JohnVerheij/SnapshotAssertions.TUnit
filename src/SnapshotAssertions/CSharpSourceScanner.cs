@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace SnapshotAssertions;
 
@@ -10,6 +12,17 @@ namespace SnapshotAssertions;
 /// </summary>
 internal sealed class CSharpSourceScanner
 {
+    /// <summary>The categories of the characters that continue an identifier besides those that start one: digits,
+    /// connecting characters, combining marks and format characters.</summary>
+    private static readonly FrozenSet<UnicodeCategory> IdentifierPartCategories = new[]
+    {
+        UnicodeCategory.DecimalDigitNumber,
+        UnicodeCategory.ConnectorPunctuation,
+        UnicodeCategory.NonSpacingMark,
+        UnicodeCategory.SpacingCombiningMark,
+        UnicodeCategory.Format,
+    }.ToFrozenSet();
+
     private readonly string _text;
     private readonly List<CSharpToken> _tokens = [];
     private readonly List<int> _lineStarts = [0];
@@ -102,7 +115,7 @@ internal sealed class CSharpSourceScanner
     private string? ScanNext()
     {
         var c = _text[_position];
-        if (char.IsWhiteSpace(c))
+        if (IsWhiteSpace(c))
         {
             _position++;
             return null;
@@ -176,31 +189,65 @@ internal sealed class CSharpSourceScanner
         else if (StartsNumber(c))
             kind = CSharpTokenKind.Other;
 
-        _position++;
-        while (kind is not CSharpTokenKind.Punctuation && _position < _text.Length && ContinuesWord(kind))
-            _position++;
+        _position += kind is CSharpTokenKind.Identifier ? Math.Max(UnicodeEscapeLength(_text, _position), 1) : 1;
+        while (kind is not CSharpTokenKind.Punctuation && _position < _text.Length && ContinuesWord(kind, out var length))
+            _position += length;
         Add(kind, start, closed: null);
     }
 
-    /// <summary>Returns whether an identifier starts at the current position: a letter, an underscore, or <c>@</c>
-    /// before one.</summary>
+    /// <summary>Returns whether an identifier starts at the current position: a letter, an underscore or a Unicode
+    /// escape (<c>\u0041</c>), or <c>@</c> before one.</summary>
     /// <param name="c">The current character.</param>
     /// <returns><see langword="true"/> when an identifier starts here.</returns>
-    private bool StartsIdentifier(char c) => IsIdentifierStart(c) || (c is '@' && IsIdentifierStart(Peek(1)));
+    private bool StartsIdentifier(char c)
+        => IsIdentifierStart(c) || UnicodeEscapeLength(_text, _position) > 0
+            || (c is '@' && (IsIdentifierStart(Peek(1)) || UnicodeEscapeLength(_text, _position + 1) > 0));
+
+    /// <summary>Returns the length of a Unicode escape at a position, as C# allows in identifiers: <c>\u</c> and four
+    /// hexadecimal digits, or <c>\U</c> and eight.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="index">The position.</param>
+    /// <returns>6 or 10, or 0 when no escape starts there.</returns>
+    internal static int UnicodeEscapeLength(ReadOnlySpan<char> text, int index)
+    {
+        if (index + 1 >= text.Length || text[index] is not '\\')
+            return 0;
+
+        var digits = text[index + 1] switch { 'u' => 4, 'U' => 8, _ => 0 };
+        if (digits is 0 || index + 2 + digits > text.Length)
+            return 0;
+
+        foreach (var digit in text.Slice(index + 2, digits))
+        {
+            if (!char.IsAsciiHexDigit(digit))
+                return 0;
+        }
+
+        return digits + 2;
+    }
+
+    /// <summary>Returns the character a Unicode escape stands for, as a code point.</summary>
+    /// <param name="escape">The escape, from its backslash.</param>
+    /// <returns>The code point.</returns>
+    internal static int UnicodeEscapeValue(ReadOnlySpan<char> escape)
+        => int.Parse(escape[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
 
     /// <summary>Returns whether a number starts at the current position: a digit, or a dot before one.</summary>
     /// <param name="c">The current character.</param>
     /// <returns><see langword="true"/> when a number starts here.</returns>
     private bool StartsNumber(char c) => char.IsAsciiDigit(c) || (c is '.' && char.IsAsciiDigit(Peek(1)));
 
-    /// <summary>Returns whether the character at the current position continues an identifier or a number (which also
-    /// takes a dot before a digit).</summary>
+    /// <summary>Returns whether the character at the current position continues an identifier (which also takes a
+    /// Unicode escape) or a number (which also takes a dot before a digit).</summary>
     /// <param name="kind">The kind of the word.</param>
+    /// <param name="length">The characters it goes on with: an escape's length, otherwise 1.</param>
     /// <returns><see langword="true"/> when the word goes on.</returns>
-    private bool ContinuesWord(CSharpTokenKind kind)
+    private bool ContinuesWord(CSharpTokenKind kind, out int length)
     {
+        var escape = kind is CSharpTokenKind.Identifier ? UnicodeEscapeLength(_text, _position) : 0;
+        length = Math.Max(escape, 1);
         var c = _text[_position];
-        return IsIdentifierPart(c) || (kind is CSharpTokenKind.Other && c is '.' && char.IsAsciiDigit(Peek(1)));
+        return escape > 0 || IsIdentifierPart(c) || (kind is CSharpTokenKind.Other && c is '.' && char.IsAsciiDigit(Peek(1)));
     }
 
     /// <summary>Returns whether a string literal starts at the current position: <c>"</c>, <c>@"</c>, or one or more
@@ -500,7 +547,7 @@ internal sealed class CSharpSourceScanner
     {
         for (var i = _position - 1; i >= 0 && !IsLineTerminator(_text[i]); i--)
         {
-            if (!char.IsWhiteSpace(_text[i]))
+            if (!IsWhiteSpace(_text[i]))
                 return false;
         }
 
@@ -545,13 +592,23 @@ internal sealed class CSharpSourceScanner
         _ => 0,
     };
 
-    /// <summary>Returns whether a character can start an identifier.</summary>
+    /// <summary>Returns whether a character is white space to C#: what <see cref="char.IsWhiteSpace(char)"/> says, and
+    /// also a byte order mark (U+FEFF) and the end-of-file character (U+001A) between tokens.</summary>
     /// <param name="c">The character.</param>
-    /// <returns><see langword="true"/> for a letter or an underscore.</returns>
-    private static bool IsIdentifierStart(char c) => char.IsLetter(c) || c is '_';
+    /// <returns><see langword="true"/> for white space.</returns>
+    private static bool IsWhiteSpace(char c) => char.IsWhiteSpace(c) || c is '\uFEFF' or '\u001A';
 
-    /// <summary>Returns whether a character can continue an identifier.</summary>
+    /// <summary>Returns whether a character can start an identifier, as C# says: a letter (also a letter number) or an
+    /// underscore.</summary>
     /// <param name="c">The character.</param>
-    /// <returns><see langword="true"/> for a letter, a digit or an underscore.</returns>
-    private static bool IsIdentifierPart(char c) => char.IsLetterOrDigit(c) || c is '_';
+    /// <returns><see langword="true"/> for such a character.</returns>
+    private static bool IsIdentifierStart(char c)
+        => char.IsLetter(c) || c is '_' || char.GetUnicodeCategory(c) is UnicodeCategory.LetterNumber;
+
+    /// <summary>Returns whether a character can continue an identifier, as C# says: a letter, a digit, a connecting
+    /// character, a combining mark, or a format character (which the compiler drops from the name).</summary>
+    /// <param name="c">The character.</param>
+    /// <returns><see langword="true"/> for such a character.</returns>
+    private static bool IsIdentifierPart(char c)
+        => IsIdentifierStart(c) || IdentifierPartCategories.Contains(char.GetUnicodeCategory(c));
 }

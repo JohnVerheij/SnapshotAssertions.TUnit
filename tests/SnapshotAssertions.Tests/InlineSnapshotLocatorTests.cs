@@ -17,7 +17,8 @@ namespace SnapshotAssertions.Tests;
 internal sealed class InlineSnapshotLocatorTests
 {
     /// <summary>The first argument of a call is classified, and its text found; a method or parameter name written with
-    /// the escaping <c>@</c> is the same name, <c>@null</c> is not the keyword.</summary>
+    /// the escaping <c>@</c> or a Unicode escape is the same name, and neither <c>@null</c> nor <c>\u006Eull</c> is the
+    /// keyword.</summary>
     /// <param name="call">The call's source text.</param>
     /// <param name="kind">The argument's kind.</param>
     /// <param name="argument">The argument's text, or <see langword="null"/> for none.</param>
@@ -32,6 +33,12 @@ internal sealed class InlineSnapshotLocatorTests
     [Arguments("@M(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
     [Arguments("M(@expected: \"a\")", InlineArgumentKind.Literal, "\"a\"")]
     [Arguments("M(@null)", InlineArgumentKind.Other, "@null")]
+    [Arguments("\\u004D(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("@\\U0000004D(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("M(\\u0065xpected: \"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("M(\\u006Eull)", InlineArgumentKind.Other, "\\u006Eull")]
+    [Arguments("M\\u00AD(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("M\u200B(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
     [Arguments("M(\n    \"\"\"\n    a\n    \"\"\")", InlineArgumentKind.Literal, "\"\"\"\n    a\n    \"\"\"")]
     [Arguments("M(Text)", InlineArgumentKind.Other, "Text")]
     [Arguments("M(\"a\" + \"b\")", InlineArgumentKind.Other, "\"a\" + \"b\"")]
@@ -133,7 +140,8 @@ internal sealed class InlineSnapshotLocatorTests
         await Assert.That(InlineSnapshotLocator.FindMemberBodies("T", Scan("T"), "T")).IsEmpty();
     }
 
-    /// <summary>Only no argument, <see langword="null"/> and a string literal without interpolation can be rewritten.</summary>
+    /// <summary>Only no argument, <see langword="null"/> (exactly: with <c>@</c>, a Unicode escape or a format
+    /// character it is an identifier) and a string literal without interpolation can be rewritten.</summary>
     /// <param name="expression">The expression.</param>
     /// <param name="rewritable">Whether it can be rewritten.</param>
     /// <param name="ct">The test's token.</param>
@@ -148,6 +156,8 @@ internal sealed class InlineSnapshotLocatorTests
     [Arguments("Text", false)]
     [Arguments("default", false)]
     [Arguments("@null", false)]
+    [Arguments("nu\u00ADll", false)]
+    [Arguments("\\u006Eull", false)]
     [Arguments("\"a", false)]
     [Arguments("", false)]
     public async Task IsRewritable(string? expression, bool rewritable, CancellationToken ct)
@@ -198,5 +208,34 @@ internal sealed class InlineSnapshotLocatorTests
         if (!CSharpSourceScanner.TryScan(text, out var tokens, out var error))
             throw new InvalidOperationException($"line {error.Line}: {error.Reason}");
         return tokens;
+    }
+
+    /// <summary>A name matches at the start of a text with any of its characters written as a Unicode escape and with
+    /// format characters anywhere in it or after it, and its written length is returned; a text that ends inside the
+    /// name, or differs, does not match.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="matches">Whether the text starts with the name.</param>
+    /// <param name="length">The written length when it matches.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("Name(", true, 4)]
+    [Arguments("N\\u0061me(", true, 9)]
+    [Arguments("\\U0000004Eame", true, 13)]
+    [Arguments("Na", false, 0)]
+    [Arguments("Nome", false, 0)]
+    [Arguments("N\\u0062me", false, 0)]
+    [Arguments("\\UFFFFFFFFame", false, 0)]
+    [Arguments("Na\\u00ADme(", true, 10)]
+    [Arguments("Na\u200Bme(", true, 5)]
+    [Arguments("Name\\u00AD\u200B(", true, 11)]
+    public async Task StartsWithName(string text, bool matches, int length, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var result = InlineSnapshotLocator.StartsWithName(text, "Name", out var written);
+
+        await Assert.That(result).IsEqualTo(matches);
+        if (matches)
+            await Assert.That(written).IsEqualTo(length);
     }
 }
