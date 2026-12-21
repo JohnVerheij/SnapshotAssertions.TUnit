@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
@@ -12,6 +13,9 @@ namespace SnapshotAssertions;
 /// </summary>
 internal sealed class CSharpSourceScanner
 {
+    /// <summary>The hexadecimal digits of a Unicode escape.</summary>
+    private static readonly SearchValues<char> HexDigits = SearchValues.Create("0123456789abcdefABCDEF");
+
     /// <summary>The categories of the characters that continue an identifier besides those that start one: digits,
     /// connecting characters, combining marks and format characters.</summary>
     private static readonly FrozenSet<UnicodeCategory> IdentifierPartCategories = new[]
@@ -214,16 +218,9 @@ internal sealed class CSharpSourceScanner
             return 0;
 
         var digits = text[index + 1] switch { 'u' => 4, 'U' => 8, _ => 0 };
-        if (digits is 0 || index + 2 + digits > text.Length)
-            return 0;
-
-        foreach (var digit in text.Slice(index + 2, digits))
-        {
-            if (!char.IsAsciiHexDigit(digit))
-                return 0;
-        }
-
-        return digits + 2;
+        return digits > 0 && index + 2 + digits <= text.Length && !text.Slice(index + 2, digits).ContainsAnyExcept(HexDigits)
+            ? digits + 2
+            : 0;
     }
 
     /// <summary>Returns the character a Unicode escape stands for, as a code point.</summary>

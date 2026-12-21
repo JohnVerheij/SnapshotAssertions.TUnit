@@ -30,8 +30,8 @@ namespace SnapshotAssertions;
 /// processes of the target frameworks of one <c>dotnet test</c> run), so that blocks of one document can be accepted in
 /// parallel. The cross-process lock is a file in the user's lock folder, kept for the next evaluation and shared with
 /// inline snapshots in the same file: on Linux and macOS <c>SnapshotAssertions</c> in the user's cache folder
-/// (<c>$XDG_CACHE_HOME</c>, else <c>~/.cache</c>), for its user only, and on Windows, or when no cache folder can be
-/// written, <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder. An evaluation waits up to about 30 seconds
+/// (<c>$XDG_CACHE_HOME</c>, else <c>~/.cache</c>), for its user only and checked before each use, and on Windows, or
+/// when no cache folder passes the checks, <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder. An evaluation waits up to about 30 seconds
 /// while another process holds it. An evaluation outside accept mode only reads, and takes no lock.</para>
 /// </remarks>
 public static class DocumentBlockEvaluator
@@ -288,8 +288,10 @@ public static class DocumentBlockEvaluator
     /// <summary>Returns the path of a document's lock file (<see cref="ExclusiveFileGate.LockFilePath"/>, which the
     /// inline-snapshot writer shares).</summary>
     /// <param name="fullPath">The full path of the document.</param>
+    /// <param name="cancellationToken">A token to cancel the wait for the lock folder's resolution.</param>
     /// <returns>The lock file's path.</returns>
-    internal static string LockFilePath(string fullPath) => ExclusiveFileGate.LockFilePath(fullPath);
+    internal static async Task<string> LockFilePathAsync(string fullPath, CancellationToken cancellationToken)
+        => ExclusiveFileGate.LockFilePath(await ExclusiveFileGate.LockFolderAsync(cancellationToken).ConfigureAwait(false), fullPath);
 
     /// <summary>Throws when a marker holds a line break.</summary>
     /// <param name="marker">The marker.</param>

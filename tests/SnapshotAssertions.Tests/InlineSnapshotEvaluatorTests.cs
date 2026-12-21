@@ -483,7 +483,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     public async Task Accept_WaitsForTheDocumentBlockLock(CancellationToken ct)
     {
         var path = await SourceAsync(Method_("Assert.That(x).M(\"old\");"), ct);
-        var lockPath = DocumentBlockEvaluator.LockFilePath(Path.GetFullPath(path));
+        var lockPath = await DocumentBlockEvaluator.LockFilePathAsync(Path.GetFullPath(path), ct);
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
         Task<InlineSnapshotResult> accept;
         using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
@@ -736,7 +736,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     {
         var path = await SourceAsync(Method_("Assert.That(x).M(\"a\");\n        Assert.That(y).M(\"b\");"), ct);
         await AcceptAsync("c", path, 6, "\"b\"", ct);
-        await File.WriteAllBytesAsync(JournalBase(path), [0xFF, 0xFE, 0xFF], ct);
+        await File.WriteAllBytesAsync(await JournalBaseAsync(path, ct), [0xFF, 0xFE, 0xFF], ct);
 
         var result = await InlineSnapshotEvaluator.EvaluateAsync("a", Site(Elsewhere(path), 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
 
@@ -1155,7 +1155,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         var path = await SourceAsync(Method_("Assert.That(x).M();\n        Assert.That(y).M();"), ct);
         await AcceptAsync("a", path, 5, null, ct);
         await File.AppendAllTextAsync(path, "\"open\n", ct);
-        var journalPath = JournalBase(path)[..^".base".Length];
+        var journalPath = (await JournalBaseAsync(path, ct))[..^".base".Length];
         var journal = (await InlineRewriteJournal.ReadAsync(journalPath, ct))!;
         journal.Checksum = CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(path, ct));
         await journal.WriteAsync(journalPath, ct);
@@ -1174,8 +1174,8 @@ internal sealed class InlineSnapshotEvaluatorTests
         var changed = await SourceAsync(Method_("Assert.That(x).M();\n        Assert.That(y).M();"), ct);
         await AcceptAsync("a", missing, 5, null, ct);
         await AcceptAsync("a", changed, 5, null, ct);
-        File.Delete(JournalBase(missing));
-        await File.AppendAllTextAsync(JournalBase(changed), "x", ct);
+        File.Delete(await JournalBaseAsync(missing, ct));
+        await File.AppendAllTextAsync(await JournalBaseAsync(changed, ct), "x", ct);
 
         foreach (var path in new[] { missing, changed })
         {
@@ -1414,10 +1414,11 @@ internal sealed class InlineSnapshotEvaluatorTests
 
     /// <summary>Returns the path of the copy of the compiled text kept next to a source file's journal.</summary>
     /// <param name="path">The source file.</param>
+    /// <param name="ct">The test's token.</param>
     /// <returns>The copy's path.</returns>
-    private static string JournalBase(string path)
+    private static async Task<string> JournalBaseAsync(string path, CancellationToken ct)
     {
-        var lockFolder = ExclusiveFileGate.LockFolder();
+        var lockFolder = await ExclusiveFileGate.LockFolderAsync(ct);
         var name = "source-" + CompiledSourceChecksums.Of(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Path.GetFullPath(path).AsSpan()))[..32] + ".journal";
         return InlineRewriteJournal.BasePath(Path.Combine(lockFolder, name));
     }

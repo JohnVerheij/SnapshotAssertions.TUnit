@@ -149,7 +149,7 @@ internal sealed class AcceptModeEndToEndTests
         }
         finally
         {
-            var lockPath = DocumentBlockEvaluator.LockFilePath(Path.Combine(directory, "manual.md"));
+            var lockPath = await DocumentBlockEvaluator.LockFilePathAsync(Path.Combine(directory, "manual.md"), cancellationToken);
             if (File.Exists(lockPath))
                 File.Delete(lockPath);
             Directory.Delete(directory, recursive: true);

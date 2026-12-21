@@ -917,10 +917,23 @@ It is the lock file of [document blocks](#generated-blocks-in-documents) too, so
 in one file wait for each other: an evaluation waits up to about 30 seconds while another process holds it, then throws
 an `IOException`, and it observes the test's cancellation token. The lock folder holds the copies of compiled source
 files too. On Linux and macOS it is `SnapshotAssertions` in the user's cache folder (`$XDG_CACHE_HOME`, else
-`~/.cache`), where no other user can create a folder, created for its user only (mode `700`) and checked by writing a
-file once. On Windows, and when no cache folder can be created and written, it is `SnapshotAssertions-<user>` in the
-temporary folder. On Linux and macOS a lock folder that others can read is made private, and one that is a link, or
-that cannot be made private because it belongs to another user, is refused with an `IOException`. A call that the other process
+`~/.cache`); on Windows, and when no cache folder passes the checks below, it is `SnapshotAssertions-<user>` in the
+temporary folder. On Linux and macOS the lock folder is checked before each use, so that no other user can read the
+copies or put a folder of their own in its place:
+
+- each folder on its path, with links followed as the system follows them, must belong to the user running the tests
+  or the root user, and let no one else write in it unless it has the sticky bit (as `/tmp` has); this is checked
+  before a missing lock folder, or a missing folder on its way, is created;
+- it is created for its user only (mode `700`), as is each missing folder on its way;
+- it must be a folder, not a link, that belongs to the user running the tests and that the test process can write in;
+- one that others can read is made private, and refused when its mode cannot be changed (as on a file system
+  without Unix file modes).
+
+When the lock folder is first needed, a cache folder that fails a check is passed over for the next folder. A lock
+folder that fails a check later, or a lock folder in the temporary folder, is refused with an `IOException` (an
+`UnauthorizedAccessException` when it cannot be written). In a user namespace that does not map the root user, as in
+some rootless containers and sandboxes, the root user's folders show as another user's, so a lock folder under one is
+refused: point `XDG_CACHE_HOME` (or `TMPDIR`) to a folder whose path the namespace maps. A call that the other process
 already rewrote with the same value is up to date: the assertion passes without a write.
 
 A build that maps source paths (`ContinuousIntegrationBuild=true`, or a `PathMap`) records them as, for example,

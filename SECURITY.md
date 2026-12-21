@@ -62,7 +62,7 @@ Both packages (`SnapshotAssertions` and `SnapshotAssertions.TUnit`) version in l
 In scope:
 
 - The shipped `SnapshotAssertions` and `SnapshotAssertions.TUnit` NuGet packages
-- The per-user lock folder of accept mode (`SnapshotAssertions` in the user's cache folder on Linux and macOS, `SnapshotAssertions-<user>` in the temporary folder on Windows or when no cache folder can be written): the lock files of document blocks and inline snapshots, and the inline-snapshot journals with their copies of compiled source files, kept for its user only
+- The per-user lock folder of accept mode (`SnapshotAssertions` in the user's cache folder on Linux and macOS, `SnapshotAssertions-<user>` in the temporary folder on Windows or when no cache folder passes its checks): the lock files of document blocks and inline snapshots, and the inline-snapshot journals with their copies of compiled source files, kept for its user only and checked before each use, so that no other user can read the copies or put a folder of their own in its place
 - The build pipeline (release workflows, signing, NuGet publishing chain) and supply-chain integrity of the packages
 - The shipped SBOMs (SPDX 3.0 in nupkg, CycloneDX 1.6 sibling artifact)
 - The SLSA build-provenance attestations and Sigstore-signed SBOM attestations

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Formats.Tar;
 using System.Globalization;
 using System.IO;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
@@ -32,14 +34,25 @@ internal static class ExclusiveFileGate
     /// <summary>The mode of the lock folder: its user may read, write and enter it, no one else.</summary>
     private const UnixFileMode UserOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    /// <summary>The lock folder of this process, resolved once for all its threads (<see cref="LockFolder()"/>). A failure
-    /// (the user's name cannot be read) is not kept, so the next evaluation tries again; two threads that resolve at once
-    /// both check, with probe files of their own, and agree.</summary>
-    private static readonly Lazy<string> ResolvedLockFolder = new(ResolveLockFolder, LazyThreadSafetyMode.PublicationOnly);
+    /// <summary>The most links a path may pass through, as on Linux.</summary>
+    private const int MaxLinks = 40;
+
+    /// <summary>The file in which Linux shows a process's user IDs.</summary>
+    private const string ProcessStatusFile = "/proc/self/status";
+
+    /// <summary>The modes that let others than its owner write in a folder.</summary>
+    private const UnixFileMode WritableByOthers = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
 
     /// <summary>One gate per file (full path, case-insensitive), so that runs on a file within a process wait here
     /// rather than on its lock file.</summary>
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Lets one caller at a time resolve the lock folder (<see cref="LockFolderAsync"/>).</summary>
+    private static readonly SemaphoreSlim ResolveGate = new(1, 1);
+
+    /// <summary>The lock folder of this process, once resolved. A failure (the user's name cannot be read, or the wait is
+    /// canceled) is not kept, so the next evaluation tries again.</summary>
+    private static string? s_lockFolder;
 
     /// <summary>
     /// Runs <paramref name="action"/> while it holds the file's gate in this process and its lock file. The lock file
@@ -51,9 +64,10 @@ internal static class ExclusiveFileGate
     /// <param name="action">The read-compare-write.</param>
     /// <param name="cancellationToken">A token to cancel the wait.</param>
     /// <returns>The result of <paramref name="action"/>.</returns>
-    /// <exception cref="IOException">Another process held the lock file for the whole wait, or the lock folder is a link
-    /// or cannot be made private.</exception>
-    /// <exception cref="UnauthorizedAccessException">The lock file cannot be opened.</exception>
+    /// <exception cref="IOException">Another process held the lock file for the whole wait, or the lock folder fails a
+    /// check of <see cref="EnsureLockFolderAsync"/>.</exception>
+    /// <exception cref="UnauthorizedAccessException">The lock folder cannot be written, or the lock file cannot be
+    /// opened.</exception>
     internal static async Task<T> RunAsync<T>(string fullPath, Func<Task<T>> action, CancellationToken cancellationToken)
     {
         var gate = Gates.GetOrAdd(fullPath, static _ => new SemaphoreSlim(1, 1));
@@ -61,8 +75,9 @@ internal static class ExclusiveFileGate
         SafeFileHandle? lockHandle = null;
         try
         {
-            var lockPath = LockFilePath(fullPath);
-            EnsureLockFolder(Path.GetDirectoryName(lockPath)!);
+            var folder = await LockFolderAsync(cancellationToken).ConfigureAwait(false);
+            await EnsureLockFolderAsync(folder, cancellationToken).ConfigureAwait(false);
+            var lockPath = LockFilePath(folder, fullPath);
             ExceptionDispatchInfo? denied = null;
             await SnapshotEvaluator.RetryTransientAsync(
                 () =>
@@ -92,37 +107,54 @@ internal static class ExclusiveFileGate
     }
 
     /// <summary>
-    /// Returns the path of a file's lock file: in the <see cref="LockFolder()"/>, named after the prefix and a hash of the
-    /// file's full path in upper case, so that the spellings of one path on a case-insensitive file system share it.
+    /// Returns the path of a file's lock file: in the lock folder (<see cref="LockFolderAsync"/>), named after the prefix
+    /// and a hash of the file's full path in upper case, so that the spellings of one path on a case-insensitive file
+    /// system share it.
     /// </summary>
+    /// <param name="folder">The lock folder.</param>
     /// <param name="fullPath">The full path of the file.</param>
     /// <returns>The lock file's path.</returns>
-    internal static string LockFilePath(string fullPath)
+    internal static string LockFilePath(string folder, string fullPath)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant()));
-        return Path.Combine(LockFolder(), LockPrefix + Convert.ToHexString(hash, 0, 16) + ".lock");
+        return Path.Combine(folder, LockPrefix + Convert.ToHexString(hash, 0, 16) + ".lock");
     }
 
     /// <summary>Returns the folder of the lock files and the inline-snapshot journals, resolved once per process: the
-    /// first of the <see cref="LockFolders"/> that can be created and written, else the
-    /// <see cref="TemporaryLockFolder"/>.</summary>
+    /// first of the <see cref="LockFolders"/> that passes the checks of <see cref="EnsureLockFolderAsync"/>, else the
+    /// <see cref="TemporaryLockFolder"/>. Whichever it is, it is checked again before each use.</summary>
+    /// <param name="cancellationToken">A token to cancel the wait for another caller's resolution.</param>
     /// <returns>The folder's path.</returns>
-    internal static string LockFolder() => ResolvedLockFolder.Value;
+    internal static async Task<string> LockFolderAsync(CancellationToken cancellationToken)
+        => Volatile.Read(ref s_lockFolder) ?? await ResolveOnceAsync(cancellationToken).ConfigureAwait(false);
 
-    /// <summary>Resolves the lock folder for this process's environment.</summary>
+    /// <summary>Resolves the lock folder for this process's environment, the first time only.</summary>
+    /// <param name="cancellationToken">A token to cancel the wait for another caller's resolution.</param>
     /// <returns>The folder's path.</returns>
-    private static string ResolveLockFolder()
+    private static async Task<string> ResolveOnceAsync(CancellationToken cancellationToken)
     {
-        var candidates = LockFolders(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable("XDG_CACHE_HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        return ResolveLockFolder(candidates, static () => TemporaryLockFolder(Path.GetTempPath(), UserName()), CreateWritable);
+        await ResolveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var candidates = LockFolders(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable("XDG_CACHE_HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            var resolved = Volatile.Read(ref s_lockFolder) ?? await ResolveLockFolderAsync(
+                candidates,
+                static () => TemporaryLockFolder(Path.GetTempPath(), UserName()),
+                folder => EnsureLockFolderAsync(folder, cancellationToken)).ConfigureAwait(false);
+            Volatile.Write(ref s_lockFolder, resolved);
+            return resolved;
+        }
+        finally
+        {
+            ResolveGate.Release();
+        }
     }
 
     /// <summary>
-    /// Returns the lock folders to try in the user's own cache folder, where no other user can create a folder: on Linux
-    /// and macOS <c>SnapshotAssertions</c> in <c>$XDG_CACHE_HOME</c> when that is an absolute path, then in <c>.cache</c>
-    /// of the home folder when that is an absolute path other than the root. On Linux the temporary folder is shared
-    /// between users, and the lock folder holds copies of source files. None on Windows, whose temporary folder is per
-    /// user.
+    /// Returns the lock folders to try in the user's own cache folder: on Linux and macOS <c>SnapshotAssertions</c> in
+    /// <c>$XDG_CACHE_HOME</c> when that is an absolute path, then in <c>.cache</c> of the home folder when that is an
+    /// absolute path other than the root. On Linux the temporary folder is shared between users, and the lock folder
+    /// holds copies of source files. None on Windows, whose temporary folder is per user.
     /// </summary>
     /// <param name="windows">Whether the system is Windows.</param>
     /// <param name="cacheHome">The <c>XDG_CACHE_HOME</c> variable, or <see langword="null"/>.</param>
@@ -146,21 +178,22 @@ internal static class ExclusiveFileGate
     /// <returns>The folder's path.</returns>
     internal static string TemporaryLockFolder(string temporaryFolder, string user) => Path.Combine(temporaryFolder, "SnapshotAssertions-" + user);
 
-    /// <summary>Returns the first lock folder that can be created and written (a home or cache folder can be read-only,
-    /// or hold a folder that a run as another user left behind), else the one in the temporary folder.</summary>
+    /// <summary>Returns the first lock folder that passes the checks (a home or cache folder can be read-only, hold a
+    /// folder that a run as another user left behind, or be set to a folder that other users share), else the one in
+    /// the temporary folder.</summary>
     /// <param name="candidates">The lock folders to try, in order.</param>
     /// <param name="temporary">Returns the lock folder in the temporary folder, called only when no candidate can be
     /// used.</param>
-    /// <param name="createWritable">Creates a folder and checks that it can be written: <see cref="CreateWritable"/>, or
-    /// a stand-in in tests.</param>
+    /// <param name="ensure">Creates a folder, or checks the one that is there: <see cref="EnsureLockFolderAsync"/>, or a
+    /// stand-in in tests.</param>
     /// <returns>The folder's path.</returns>
-    internal static string ResolveLockFolder(IReadOnlyList<string> candidates, Func<string> temporary, Action<string> createWritable)
+    internal static async Task<string> ResolveLockFolderAsync(IReadOnlyList<string> candidates, Func<string> temporary, Func<string, Task> ensure)
     {
         foreach (var candidate in candidates)
         {
             try
             {
-                createWritable(candidate);
+                await ensure(candidate).ConfigureAwait(false);
                 return candidate;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -172,60 +205,338 @@ internal static class ExclusiveFileGate
         return temporary();
     }
 
-    /// <summary>Creates a folder, with Unix file modes for its user only, and checks that this process can write in it,
-    /// with a file of a random name (so that processes that check at once do not meet) that is deleted when it is
-    /// closed.</summary>
-    /// <param name="folder">The folder.</param>
-    /// <exception cref="IOException">The folder cannot be created or written.</exception>
+    /// <summary>
+    /// Creates the lock folder, or checks the one that is there, before each use. On a system with Unix file modes the
+    /// lock folder holds copies of source files (the inline-snapshot journals) and can be in a folder that other users
+    /// share (the temporary folder, or a cache folder set to one), so it is used only when it is this user's own and no
+    /// other user can replace it (<see cref="EnsurePrivateFolderAsync"/>). The files in it need no mode of their own, as no
+    /// other user can reach them.
+    /// </summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <param name="cancellationToken">A token to cancel the check.</param>
+    /// <returns>A task that completes when the folder is checked.</returns>
+    /// <exception cref="IOException">The folder is a link, belongs to another user, cannot be made private, or is under a
+    /// folder where another user can rename or replace it.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder cannot be created or written.</exception>
-    internal static void CreateWritable(string folder)
+    internal static async Task EnsureLockFolderAsync(string folder, CancellationToken cancellationToken)
     {
         if (OperatingSystem.IsWindows())
+        {
             Directory.CreateDirectory(folder);
-        else
-            Directory.CreateDirectory(folder, UserOnly);
-        using var probe = File.OpenHandle(Path.Combine(folder, "write-check-" + Path.GetRandomFileName()), FileMode.CreateNew, FileAccess.Write, FileShare.None, FileOptions.DeleteOnClose);
+            return;
+        }
+
+        var user = await UserIdAsync(ProcessStatusFile, cancellationToken).ConfigureAwait(false);
+        await EnsurePrivateFolderAsync(folder, File.SetUnixFileMode, user, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Creates the lock folder, or checks the one that is there. On a system with Unix file modes the lock folder holds
-    /// copies of source files (the inline-snapshot journals) and can be in the shared temporary folder (when no cache
-    /// folder can be written), so only its user may read or enter it: a new folder is created so, and a folder that
-    /// others can read or enter is made so. The files in it need no mode of their own, as no other user can reach them.
-    /// A folder that is a link, or that cannot be made private because it belongs to another user, is refused.
+    /// The checks of <see cref="EnsureLockFolderAsync"/> on a system with Unix file modes, in this order: when the lock
+    /// folder or folders on its way are missing, the folders on the path of the one that will hold them must not let
+    /// another user rename or replace what they hold (<see cref="ReplaceableProblem"/>), and the missing folders are then
+    /// created one by one for their user only (a folder that <see cref="Directory.CreateDirectory(string, UnixFileMode)"/>
+    /// creates on the way gets the default mode); the lock folder must be a folder rather than a link, and belong to this
+    /// process's user (<see cref="ForeignFolderProblem"/>); the folders on its path are checked again; this process must
+    /// be able to write in it; and one that others can read or enter is made private.
     /// </summary>
     /// <param name="folder">The lock folder.</param>
-    /// <exception cref="IOException">The folder is a link, or cannot be made private.</exception>
-    internal static void EnsureLockFolder(string folder)
+    /// <param name="setMode">Sets a folder's mode: <see cref="File.SetUnixFileMode(string, UnixFileMode)"/>, or a
+    /// stand-in in tests, such as one that cannot change it.</param>
+    /// <param name="user">The effective user ID of this process (<see cref="UserIdAsync"/>), or a stand-in in
+    /// tests.</param>
+    /// <param name="cancellationToken">A token to cancel the check.</param>
+    /// <returns>A task that completes when the folder is checked.</returns>
+    /// <exception cref="IOException">The folder is a link, belongs to another user, cannot be made private, or is under a
+    /// folder where another user can rename or replace it.</exception>
+    /// <exception cref="UnauthorizedAccessException">The folder cannot be created or written.</exception>
+    [UnsupportedOSPlatform("windows")]
+    internal static async Task EnsurePrivateFolderAsync(string folder, Action<string, UnixFileMode> setMode, int user, CancellationToken cancellationToken)
     {
-        if (OperatingSystem.IsWindows())
-            Directory.CreateDirectory(folder);
-        else
-            EnsurePrivateFolder(folder, File.SetUnixFileMode);
+        folder = Path.GetFullPath(folder);
+        var missing = MissingFolders(folder, out var existing);
+        if (missing.Count > 0)
+        {
+            var holders = FoldersOnPath(existing);
+            ThrowIfProblem(ReplaceableProblem(folder, holders, await ReadStatusesAsync(holders, cancellationToken).ConfigureAwait(false), user));
+            foreach (var level in missing)
+                Directory.CreateDirectory(level, UserOnly);
+        }
+
+        var onPath = FoldersOnPath(Path.GetDirectoryName(folder)!);
+        var statuses = await ReadStatusesAsync([folder, .. onPath], cancellationToken).ConfigureAwait(false);
+        ThrowIfProblem(ForeignFolderProblem(folder, statuses[0], user) ?? ReplaceableProblem(folder, onPath, statuses[1..], user));
+        CheckWritable(folder);
+        MakePrivate(folder, statuses[0].Mode, setMode);
     }
 
-    /// <summary>The checks of <see cref="EnsureLockFolder"/> on a system with Unix file modes.</summary>
-    /// <param name="folder">The lock folder.</param>
-    /// <param name="setMode">Sets a folder's mode: <see cref="File.SetUnixFileMode(string, UnixFileMode)"/>, or a
-    /// stand-in in tests, which cannot make a folder of another user.</param>
-    /// <exception cref="IOException">The folder is a link, or cannot be made private.</exception>
-    [UnsupportedOSPlatform("windows")]
-    internal static void EnsurePrivateFolder(string folder, Action<string, UnixFileMode> setMode)
+    /// <summary>Returns the folders on the way to a folder that do not exist yet, from the top, and the deepest one that
+    /// does.</summary>
+    /// <param name="folder">The folder, a full path.</param>
+    /// <param name="existing">The deepest folder on the way that exists, or the folder itself.</param>
+    /// <returns>The missing folders, the folder itself last; none when it exists.</returns>
+    internal static List<string> MissingFolders(string folder, out string existing)
     {
-        if (Directory.CreateDirectory(folder, UserOnly).LinkTarget is not null)
-            throw new IOException(string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' is a link. SnapshotAssertions keeps copies of source files there, so it uses only a folder of its own: remove the link.", MessageText.EscapeLineBreaks(folder)));
-        if ((File.GetUnixFileMode(folder) & ~UserOnly) is UnixFileMode.None)
+        var missing = new List<string>();
+        existing = folder;
+        while (!Directory.Exists(existing))
+        {
+            missing.Insert(0, existing);
+            existing = Path.GetDirectoryName(existing)!;
+        }
+
+        return missing;
+    }
+
+    /// <summary>
+    /// Returns why a lock folder is not this user's own, or <see langword="null"/>: it is a link, or it belongs to another
+    /// user. Checked before anything is written in it or its mode is changed: the root user, and a process with the
+    /// capability to, can write in a folder of another user and change its mode, and on macOS an access list can let
+    /// another user write in a folder whose mode does not show it.
+    /// </summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <param name="status">Its status.</param>
+    /// <param name="user">The effective user ID of this process.</param>
+    /// <returns>The problem, or <see langword="null"/>.</returns>
+    internal static string? ForeignFolderProblem(string folder, FolderStatus status, int user)
+    {
+        if (status.IsLink)
+            return Message("The lock folder '{0}' is a link. SnapshotAssertions keeps copies of source files there, so it uses only a folder of its own: remove the link.", folder);
+
+        return status.OwnerId != user
+            ? Message("The lock folder '{0}' belongs to another user. SnapshotAssertions keeps copies of source files there, so it uses only a folder of its own: remove the folder, or point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own.", folder)
+            : null;
+    }
+
+    /// <summary>
+    /// Returns why another user could rename or replace the lock folder, or a folder on its path, or
+    /// <see langword="null"/>. Each folder on the path must belong to this user or the root user, and let only its owner
+    /// write in it unless it has the sticky bit (as the shared temporary folder has), with which only the owner of an
+    /// entry, the folder's owner and the root user may rename the entry. A link on the path must belong to this user or
+    /// the root user too; its mode means nothing.
+    /// </summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <param name="onPath">The folders on its path (<see cref="FoldersOnPath"/>).</param>
+    /// <param name="statuses">Their statuses, in the same order.</param>
+    /// <param name="user">The effective user ID of this process.</param>
+    /// <returns>The problem, or <see langword="null"/>.</returns>
+    internal static string? ReplaceableProblem(string folder, IReadOnlyList<string> onPath, IReadOnlyList<FolderStatus> statuses, int user)
+    {
+        for (var i = 0; i < onPath.Count; i++)
+        {
+            var status = statuses[i];
+            var owned = status.OwnerId == user || status.OwnerId is 0;
+            var guarded = status.IsLink || (status.Mode & WritableByOthers) is UnixFileMode.None || status.Mode.HasFlag(UnixFileMode.StickyBit);
+            if (!owned || !guarded)
+                return string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' is under '{1}', where another user could put a folder of their own in its place. SnapshotAssertions keeps copies of source files in the lock folder, so it uses only one that no other user can reach: point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own.", MessageText.EscapeLineBreaks(folder), MessageText.EscapeLineBreaks(onPath[i]));
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Returns the folders and links that a process passes to reach a folder, as the system resolves the path: from the
+    /// root, one name at a time; a link's target in its place, an absolute one from the root and a relative one from the
+    /// folder that holds the link; <c>..</c> to the folder that holds the folder reached so far. Their owners and modes
+    /// decide whether another user can rename or replace what is on the way. The path is first made full as .NET does,
+    /// which takes <c>..</c> in it as text; only in a link's target does the system follow it.
+    /// </summary>
+    /// <param name="path">The folder, which must exist.</param>
+    /// <returns>The root, each folder and link passed and the folder reached, each once.</returns>
+    /// <exception cref="IOException">The path passes through more than <see cref="MaxLinks"/> links, as in a loop.</exception>
+    [UnsupportedOSPlatform("windows")]
+    internal static List<string> FoldersOnPath(string path)
+    {
+        var reached = new List<string> { "/" };
+        var names = new Stack<string>();
+        PushNames(names, Path.GetFullPath(path));
+        var current = "/";
+        var links = 0;
+        while (names.TryPop(out var name))
+        {
+            if (string.Equals(name, ".", StringComparison.Ordinal) || string.Equals(name, "..", StringComparison.Ordinal))
+            {
+                current = string.Equals(name, "..", StringComparison.Ordinal) ? Path.GetDirectoryName(current) ?? current : current;
+                continue;
+            }
+
+            var next = Path.Join(current, name);
+            if (!reached.Contains(next))
+                reached.Add(next);
+            current = new DirectoryInfo(next).LinkTarget is { } target ? FollowLink(names, current, target, path, ++links) : next;
+        }
+
+        return reached;
+    }
+
+    /// <summary>Puts a link's target in place of the link: its names are walked next, from the root for an absolute
+    /// target and from the folder that holds the link for a relative one.</summary>
+    /// <param name="names">The names to walk.</param>
+    /// <param name="current">The folder that holds the link.</param>
+    /// <param name="target">The link's target.</param>
+    /// <param name="path">The path being walked, for the message.</param>
+    /// <param name="links">The links passed so far, this one included.</param>
+    /// <returns>The folder to walk the target's names from.</returns>
+    /// <exception cref="IOException">The path passes through more than <see cref="MaxLinks"/> links.</exception>
+    private static string FollowLink(Stack<string> names, string current, string target, string path, int links)
+    {
+        if (links > MaxLinks)
+            throw new IOException(Message("The path '{0}' passes through too many links.", path));
+        PushNames(names, target);
+        return Path.IsPathRooted(target) ? "/" : current;
+    }
+
+    /// <summary>Pushes the names of a path, so that its first name is popped first.</summary>
+    /// <param name="names">The names to walk.</param>
+    /// <param name="path">The path.</param>
+    private static void PushNames(Stack<string> names, string path)
+    {
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = parts.Length - 1; i >= 0; i--)
+            names.Push(parts[i]);
+    }
+
+    /// <summary>
+    /// Returns the effective user ID of this process: on Linux from the process's status file; else, or when that cannot
+    /// be read, the owner of a new folder in the temporary folder, as a folder belongs to the user whose process makes it.
+    /// No other user can swap that folder before it is read: the temporary folder is the user's own (macOS) or has the
+    /// sticky bit.
+    /// </summary>
+    /// <param name="statusFile">The process's status file: <c>/proc/self/status</c>, or a stand-in in tests.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>The user ID, as a tar entry records it.</returns>
+    [UnsupportedOSPlatform("windows")]
+    internal static async Task<int> UserIdAsync(string statusFile, CancellationToken cancellationToken)
+    {
+        string[]? lines;
+        try
+        {
+            lines = await File.ReadAllLinesAsync(statusFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            lines = null;
+        }
+
+        if (EffectiveUserId(lines) is { } user)
+            return user;
+
+        var probe = Directory.CreateTempSubdirectory("SnapshotAssertions-");
+        try
+        {
+            return (await ReadStatusesAsync([probe.FullName], cancellationToken).ConfigureAwait(false))[0].OwnerId;
+        }
+        finally
+        {
+            probe.Delete();
+        }
+    }
+
+    /// <summary>Reads the effective user ID from the <c>Uid:</c> line of a Linux process status (real, effective, saved
+    /// and file-system IDs), as a tar entry records an ID: as an <see cref="int"/>, so that IDs above
+    /// <see cref="int.MaxValue"/> compare alike.</summary>
+    /// <param name="lines">The status's lines, or <see langword="null"/> when it cannot be read.</param>
+    /// <returns>The ID, or <see langword="null"/> without a readable one.</returns>
+    internal static int? EffectiveUserId(IReadOnlyList<string>? lines)
+    {
+        if (lines is null)
+            return null;
+
+        foreach (var line in lines)
+        {
+            if (!line.StartsWith("Uid:", StringComparison.Ordinal))
+                continue;
+            var ids = line.Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+            return ids.Length > 2 && uint.TryParse(ids[2], NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? int.CreateTruncating(id) : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the statuses of folders without following a link at the end of a path (as <c>lstat</c> does). .NET has no
+    /// API that reads a file's owner; a tar entry that <see cref="TarWriter"/> writes from a file on a system with Unix
+    /// file modes records the file's type, owner ID and mode.
+    /// </summary>
+    /// <param name="paths">The folders.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>Their statuses, in the same order.</returns>
+    [UnsupportedOSPlatform("windows")]
+    internal static async Task<FolderStatus[]> ReadStatusesAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var archive = new MemoryStream();
+        await using var disposeArchive = archive.ConfigureAwait(false);
+        var writer = new TarWriter(archive, TarEntryFormat.Pax, leaveOpen: true);
+        await using (writer.ConfigureAwait(false))
+        {
+            foreach (var path in paths)
+                await writer.WriteEntryAsync(path, "entry", cancellationToken).ConfigureAwait(false);
+        }
+
+        archive.Position = 0;
+        var reader = new TarReader(archive);
+        await using var disposeReader = reader.ConfigureAwait(false);
+        var statuses = new FolderStatus[paths.Count];
+        for (var i = 0; i < statuses.Length; i++)
+            statuses[i] = StatusOf((await reader.GetNextEntryAsync(cancellationToken: cancellationToken).ConfigureAwait(false))!);
+        return statuses;
+    }
+
+    /// <summary>Returns the status that a tar entry records.</summary>
+    /// <param name="entry">The entry.</param>
+    /// <returns>The status: a link for anything but a folder, which a path that leads to a folder is only when it is a
+    /// link to one.</returns>
+    private static FolderStatus StatusOf(TarEntry entry) => new(entry.EntryType is not TarEntryType.Directory, entry.Uid, entry.Mode);
+
+    /// <summary>Checks that this process can write in a folder, with a file of a random name (so that processes that
+    /// check at once do not meet) that is deleted when it is closed.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <exception cref="IOException">The folder cannot be written.</exception>
+    /// <exception cref="UnauthorizedAccessException">The folder cannot be written.</exception>
+    private static void CheckWritable(string folder)
+    {
+        using var probe = File.OpenHandle(Path.Combine(folder, "write-check-" + Path.GetRandomFileName()), FileMode.CreateNew, FileAccess.Write, FileShare.None, FileOptions.DeleteOnClose);
+    }
+
+    /// <summary>Makes a lock folder that others can read or enter private, and checks that it now is: on a file system
+    /// without Unix file modes (such as a Windows drive under WSL) a change of mode does nothing.</summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <param name="mode">Its mode.</param>
+    /// <param name="setMode">Sets a folder's mode.</param>
+    /// <exception cref="IOException">The folder cannot be made private.</exception>
+    [UnsupportedOSPlatform("windows")]
+    private static void MakePrivate(string folder, UnixFileMode mode, Action<string, UnixFileMode> setMode)
+    {
+        if ((mode & ~UserOnly) is UnixFileMode.None)
             return;
 
+        const string NotPrivate = "The lock folder '{0}' can be read or entered by other users, and its mode cannot be changed. SnapshotAssertions keeps copies of source files there: point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own on a file system with Unix file modes.";
         try
         {
             setMode(folder, UserOnly);
         }
         catch (UnauthorizedAccessException exception)
         {
-            throw new IOException(string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' can be read or entered by other users and cannot be made private, as it belongs to another user. SnapshotAssertions keeps copies of source files there: remove the folder, or point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own.", MessageText.EscapeLineBreaks(folder)), exception);
+            throw new IOException(Message(NotPrivate, folder), exception);
         }
+
+        if ((File.GetUnixFileMode(folder) & ~UserOnly) is not UnixFileMode.None)
+            throw new IOException(Message(NotPrivate, folder));
     }
+
+    /// <summary>Throws a problem with the lock folder.</summary>
+    /// <param name="problem">The problem, or <see langword="null"/> for none.</param>
+    /// <exception cref="IOException">There is a problem.</exception>
+    private static void ThrowIfProblem(string? problem)
+    {
+        if (problem is not null)
+            throw new IOException(problem);
+    }
+
+    /// <summary>Formats a message about a lock folder.</summary>
+    /// <param name="format">The message, with <c>{0}</c> for the folder.</param>
+    /// <param name="folder">The lock folder.</param>
+    /// <returns>The message.</returns>
+    private static string Message(string format, string folder) => string.Format(CultureInfo.InvariantCulture, format, MessageText.EscapeLineBreaks(folder));
 
     /// <summary>Returns the name of the user the lock folder is named after: the account name, else the <c>USER</c>
     /// variable (a process whose user ID has no account entry, as in some containers, has no account name), else
@@ -245,4 +556,11 @@ internal static class ExclusiveFileGate
 
         return string.IsNullOrEmpty(userVariable) ? "user" : userVariable;
     }
+
+    /// <summary>The status of a folder that the lock folder's checks read (<see cref="ReadStatusesAsync"/>).</summary>
+    /// <param name="IsLink">Whether the path is a link rather than a folder.</param>
+    /// <param name="OwnerId">The user ID of its owner.</param>
+    /// <param name="Mode">Its mode, with the sticky bit.</param>
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct FolderStatus(bool IsLink, int OwnerId, UnixFileMode Mode);
 }

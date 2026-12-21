@@ -238,7 +238,7 @@ internal static class InlineSnapshotRewriter
             return null;
         }
 
-        var journalPath = JournalPath(fullPath);
+        var journalPath = JournalPath(await ExclusiveFileGate.LockFolderAsync(cancellationToken).ConfigureAwait(false), fullPath);
         var recorded = await CompiledSourceChecksums.FindAsync(site.FilePath, cancellationToken).ConfigureAwait(false);
         var problem = recorded is { State: RecordedChecksumState.Sha256 } compiled
             ? await FromJournalAsync(document, compiled.Value, journalPath, cancellationToken).ConfigureAwait(false)
@@ -298,11 +298,12 @@ internal static class InlineSnapshotRewriter
 
     /// <summary>Returns the path of a source file's journal: next to its lock file, named after a hash of the exact full
     /// path, so that paths that differ only in case (different files on a case-sensitive file system) have their own.</summary>
+    /// <param name="lockFolder">The lock folder.</param>
     /// <param name="fullPath">The source file.</param>
     /// <returns>The journal's path.</returns>
-    private static string JournalPath(string fullPath)
+    private static string JournalPath(string lockFolder, string fullPath)
         => Path.Combine(
-            ExclusiveFileGate.LockFolder(),
+            lockFolder,
             JournalPrefix + CompiledSourceChecksums.Of(MemoryMarshal.AsBytes(fullPath.AsSpan()))[..32] + ".journal");
 
     /// <summary>
