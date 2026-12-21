@@ -16,11 +16,41 @@ namespace SnapshotAssertions;
 /// <remarks>
 /// The evaluator is the integration point between the pure helpers (<see cref="SnapshotComparer"/>,
 /// <see cref="SnapshotAcceptMode"/>, <see cref="LineDiffRenderer"/>, <see cref="SnapshotFileResolver"/>)
-/// and the filesystem. Test-framework adapters call <see cref="EvaluateAsync"/> and translate
+/// and the filesystem. Test-framework adapters call <see cref="EvaluateAsync(string, SnapshotPaths, SnapshotOptions, CancellationToken)"/> and translate
 /// the returned <see cref="SnapshotResult"/> into their framework's pass/fail vocabulary.
 /// </remarks>
 public static class SnapshotEvaluator
 {
+    /// <summary>
+    /// Compares <paramref name="actualContent"/> against the baseline at
+    /// <paramref name="paths"/>'s expected path, with accept-mode taken from the environment
+    /// (<see cref="SnapshotAcceptMode.IsActive()"/>). On mismatch or missing baseline, writes the
+    /// normalized actual content to the actual path (or, if accept-mode is active, over the
+    /// expected path) and returns a result describing the outcome. The written form is the
+    /// option-driven normalized form, not the raw subject.
+    /// </summary>
+    /// <param name="actualContent">The string produced by the test.</param>
+    /// <param name="paths">The expected and actual file paths.</param>
+    /// <param name="options">The comparison options.</param>
+    /// <param name="cancellationToken">Cancellation token propagated to the underlying file IO.</param>
+    /// <returns>The comparison outcome.</returns>
+    /// <exception cref="ArgumentNullException">A required argument is <see langword="null"/>, or one of the two paths in
+    /// <paramref name="paths"/> is.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="SnapshotOptions.LineEndingMode"/> holds a value outside
+    /// its enum, or <see cref="SnapshotOptions.TrailingNewline"/> does while the line endings are normalized.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
+    /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
+    /// and a missing drive fail at once with their own exception.</exception>
+    /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
+    /// same retries; its message names the file.</exception>
+    public static Task<SnapshotResult> EvaluateAsync(
+        string actualContent,
+        SnapshotPaths paths,
+        SnapshotOptions options,
+        CancellationToken cancellationToken = default)
+        => EvaluateAsync(actualContent, paths, options, acceptModeOverride: null, cancellationToken);
+
     /// <summary>
     /// Compares <paramref name="actualContent"/> against the baseline at
     /// <paramref name="paths"/>'s expected path. On mismatch or missing baseline, writes the
@@ -31,8 +61,8 @@ public static class SnapshotEvaluator
     /// <param name="actualContent">The string produced by the test.</param>
     /// <param name="paths">The expected and actual file paths.</param>
     /// <param name="options">The comparison options.</param>
-    /// <param name="acceptModeOverride">Optional override for accept-mode detection. When
-    /// <see langword="null"/> (the default), the live environment is consulted via
+    /// <param name="acceptModeOverride">Override for accept-mode detection. When
+    /// <see langword="null"/>, the live environment is consulted via
     /// <see cref="SnapshotAcceptMode.IsActive()"/>. Tests pass an explicit value to keep their
     /// behavior independent of the host environment.</param>
     /// <param name="cancellationToken">Cancellation token propagated to the underlying file IO.</param>
@@ -51,7 +81,7 @@ public static class SnapshotEvaluator
         string actualContent,
         SnapshotPaths paths,
         SnapshotOptions options,
-        bool? acceptModeOverride = null,
+        bool? acceptModeOverride,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(actualContent);

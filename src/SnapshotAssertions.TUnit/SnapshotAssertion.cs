@@ -30,7 +30,7 @@ namespace SnapshotAssertions.TUnit;
 /// is running, an <see cref="ArgumentException"/> for an empty <see cref="WithName"/> name or one that holds a path
 /// separator or another character a file name cannot hold, and an <see cref="System.IO.IOException"/> or
 /// <see cref="UnauthorizedAccessException"/> when a file cannot be read or written (see
-/// <see cref="SnapshotEvaluator.EvaluateAsync"/>).
+/// <see cref="SnapshotEvaluator.EvaluateAsync(string, SnapshotPaths, SnapshotOptions, System.Threading.CancellationToken)"/>).
 /// </para>
 /// </remarks>
 [AssertionExtension("MatchesSnapshot")]
@@ -129,7 +129,7 @@ public sealed class SnapshotAssertion : Assertion<string>
         var resolved = SnapshotAssertionImpl.Resolve(
             _explicitPath, _explicitName, acceptModeOverride: null, AppContext.BaseDirectory, SnapshotAssertionImpl.GetProjectDirectory());
         return SnapshotAssertionImpl.EvaluateAsync(
-            content, _scrubbers, _options, resolved.Paths, resolved.ProjectBaselinePath);
+            content, _scrubbers, _options, resolved.Paths, resolved.ProjectBaselinePath, SnapshotAssertionImpl.TestCancellationToken());
     }
 
     /// <inheritdoc/>

@@ -55,9 +55,8 @@ public sealed class DocumentBlockAssertion : Assertion<string>
         // An unknown project directory for a relative path, invalid markers, and IO failures propagate to the test
         // runner rather than being downgraded to a failed assertion: they are misuse or environment signals.
         var path = ResolveDocumentPath(_documentPath, SnapshotAssertionImpl.GetProjectDirectory());
-        // The test's token, so that a test timeout also ends a wait for another process's lock in accept mode.
-        var cancellationToken = TestContext.Current?.Execution.CancellationToken ?? CancellationToken.None;
-        var result = await DocumentBlockEvaluator.EvaluateAsync(content, path, _beginMarker, _endMarker, cancellationToken).ConfigureAwait(false);
+        var result = await DocumentBlockEvaluator.EvaluateAsync(
+            content, path, _beginMarker, _endMarker, SnapshotAssertionImpl.TestCancellationToken()).ConfigureAwait(false);
         return result.IsPass ? AssertionResult.Passed : AssertionResult.Failed(result.Describe());
     }
 

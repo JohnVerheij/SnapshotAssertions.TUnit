@@ -44,6 +44,23 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
     }
 
+    /// <summary>The token can be passed positionally after the options (the short form; 0.11.0 refused it with
+    /// CS1503), and a canceled token cancels before any file is touched.</summary>
+    [Test]
+    public async Task PositionalToken_BindsTheShortForm(CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync("hello\n", expectedContent: "hello\n", cancellationToken).ConfigureAwait(false);
+
+        var result = await SnapshotEvaluator.EvaluateAsync("hello\n", paths, SnapshotOptions.Default, cancellationToken).ConfigureAwait(false);
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync().ConfigureAwait(false);
+        await Assert.That(async () => await SnapshotEvaluator.EvaluateAsync("other\n", paths, SnapshotOptions.Default, canceled.Token).ConfigureAwait(false))
+            .Throws<OperationCanceledException>();
+        await Assert.That(File.Exists(paths.ActualFilePath)).IsFalse();
+    }
+
     /// <summary>Mismatched content produces a Mismatched outcome with the actual file
     /// written and a non-empty diff.</summary>
     [Test]

@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`SnapshotEvaluator.EvaluateAsync(string, SnapshotPaths, SnapshotOptions, CancellationToken)`** takes the token right after the options, with accept mode from the environment: `EvaluateAsync(content, paths, options, ct)` instead of `EvaluateAsync(content, paths, options, cancellationToken: ct)`.
+
+### Changed
+
+- **`SnapshotEvaluator.EvaluateAsync(string, SnapshotPaths, SnapshotOptions, bool?, CancellationToken)`** takes `acceptModeOverride` without a default. A call that leaves it out now binds the new form above with the same behavior, including `EvaluateAsync(content, paths, options, default)` and `EvaluateAsync(content, paths, options, cancellationToken: ct)`, which still read accept mode from the environment.
+- **`MatchesSnapshot()`**, **`MatchesSnapshotFile()`** and the renderer forms of **`MatchesSnapshot`** pass the running test's cancellation token to the file access, as `MatchesDocumentBlock()` does, so a test timeout also ends a retry on a shared file.
+
 ## [0.11.0] - 2026-11-24: generated blocks in documents
 
 ### Added

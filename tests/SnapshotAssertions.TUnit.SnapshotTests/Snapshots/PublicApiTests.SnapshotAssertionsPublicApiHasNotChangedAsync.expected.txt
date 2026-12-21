@@ -79,7 +79,8 @@ namespace SnapshotAssertions
     }
     public static class SnapshotEvaluator
     {
-        public static System.Threading.Tasks.Task<SnapshotAssertions.SnapshotResult> EvaluateAsync(string actualContent, SnapshotAssertions.SnapshotPaths paths, SnapshotAssertions.SnapshotOptions options, bool? acceptModeOverride = default, System.Threading.CancellationToken cancellationToken = default) { }
+        public static System.Threading.Tasks.Task<SnapshotAssertions.SnapshotResult> EvaluateAsync(string actualContent, SnapshotAssertions.SnapshotPaths paths, SnapshotAssertions.SnapshotOptions options, System.Threading.CancellationToken cancellationToken = default) { }
+        public static System.Threading.Tasks.Task<SnapshotAssertions.SnapshotResult> EvaluateAsync(string actualContent, SnapshotAssertions.SnapshotPaths paths, SnapshotAssertions.SnapshotOptions options, bool? acceptModeOverride, System.Threading.CancellationToken cancellationToken = default) { }
     }
     public sealed class SnapshotException : System.Exception
     {

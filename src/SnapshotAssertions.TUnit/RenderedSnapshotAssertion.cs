@@ -121,7 +121,7 @@ public sealed class RenderedSnapshotAssertion<T> : Assertion<T>
         var resolved = SnapshotAssertionImpl.Resolve(
             _explicitPath, _explicitName, acceptModeOverride: null, AppContext.BaseDirectory, SnapshotAssertionImpl.GetProjectDirectory());
         return SnapshotAssertionImpl.EvaluateAsync(
-            content, _scrubbers, _options, resolved.Paths, resolved.ProjectBaselinePath);
+            content, _scrubbers, _options, resolved.Paths, resolved.ProjectBaselinePath, SnapshotAssertionImpl.TestCancellationToken());
     }
 
     /// <inheritdoc/>

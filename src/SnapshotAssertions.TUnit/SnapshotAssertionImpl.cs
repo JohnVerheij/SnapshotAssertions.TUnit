@@ -24,6 +24,14 @@ internal static class SnapshotAssertionImpl
     internal const string ProjectDirectoryKey = "SnapshotAssertions.ProjectDirectory";
 
     /// <summary>
+    /// The running test's token, so that a test timeout also ends a file wait (a retry on a shared file, or another
+    /// process's lock in accept mode); <see cref="CancellationToken.None"/> outside a test.
+    /// </summary>
+    /// <returns>The token.</returns>
+    internal static CancellationToken TestCancellationToken()
+        => TestContext.Current?.Execution.CancellationToken ?? CancellationToken.None;
+
+    /// <summary>
     /// Applies the supplied scrubber chain (if any), evaluates the snapshot against the
     /// resolved paths, and projects the result to a TUnit <see cref="AssertionResult"/>.
     /// IO failures from the evaluator propagate to the caller rather than being wrapped as
@@ -59,7 +67,7 @@ internal static class SnapshotAssertionImpl
             }
         }
 
-        var result = await SnapshotEvaluator.EvaluateAsync(content, paths, options, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var result = await SnapshotEvaluator.EvaluateAsync(content, paths, options, cancellationToken).ConfigureAwait(false);
         return result.IsPass
             ? AssertionResult.Passed
             : AssertionResult.Failed(DescribeFailure(result, projectBaselinePath));

@@ -6,7 +6,7 @@ using SnapshotAssertions;
 namespace SnapshotAssertions.Tests;
 
 /// <summary>
-/// The argument checks of <see cref="SnapshotEvaluator.EvaluateAsync"/> for a <see cref="SnapshotPaths"/> that was
+/// The argument checks of <see cref="SnapshotEvaluator.EvaluateAsync(string, SnapshotPaths, SnapshotOptions, bool?, CancellationToken)"/> for a <see cref="SnapshotPaths"/> that was
 /// built by hand with a missing path: a struct cannot itself be null, but its strings can, and the documented
 /// <see cref="ArgumentNullException"/> must come from the evaluator, not a later <see cref="NullReferenceException"/>.
 /// </summary>
