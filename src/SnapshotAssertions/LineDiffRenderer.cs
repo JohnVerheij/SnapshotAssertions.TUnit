@@ -161,11 +161,11 @@ public static class LineDiffRenderer
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "TextWriter writes are dispatched against an in-memory StringWriter; no IO occurs and making the helper async would propagate Task-returning signatures with no benefit.")]
     private static void EmitLineEndingHint(TextWriter writer, string expected, string actual)
     {
-        writer.Write("(no per-line differences: the content differs only in line endings, which the line view normalizes away. expected: ");
+        writer.Write("(no per-line differences: the content differs only in line endings, which the line view does not show. expected: ");
         writer.Write(DescribeLineEndings(expected));
         writer.Write(", actual: ");
         writer.Write(DescribeLineEndings(actual));
-        writer.WriteLine(". Normalize with SnapshotOptions line-ending handling (for example NormalizeToLF), or enforce a consistent ending with a .gitattributes 'eol=lf' rule.)");
+        writer.WriteLine(". A snapshot compares them only under LineEndingMode = Ordinal: leave LineEndingMode at its default (NormalizeToLF) to ignore them, or enforce one ending with a .gitattributes 'eol=lf' rule.)");
     }
 
     private static string DescribeLineEndings(string content)

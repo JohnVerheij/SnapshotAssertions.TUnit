@@ -79,7 +79,8 @@ internal sealed class FailureMessageTests
         }
     }
 
-    /// <summary>Content that differs only in its line endings: the diff shows every line as context and the hint names both endings.</summary>
+    /// <summary>Content that differs only in its line endings, under <see cref="SnapshotLineEndingMode.Ordinal"/> (the
+    /// default ignores them): the diff shows every line as context and the hint names both endings.</summary>
     [Test]
     public async Task LineEndingOnlyDifference_MessageIsPinned(CancellationToken cancellationToken)
     {
@@ -90,7 +91,8 @@ internal sealed class FailureMessageTests
             var paths = SnapshotFileResolver.ResolveByFile(Path.Combine(directory, "m.expected.txt"));
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "a\nb\n", cancellationToken);
 
-            var result = await SnapshotAssertionImpl.EvaluateAsync("a\r\nb\r\n", null, SnapshotOptions.Default, paths, null, cancellationToken);
+            var ordinal = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal };
+            var result = await SnapshotAssertionImpl.EvaluateAsync("a\r\nb\r\n", null, ordinal, paths, null, cancellationToken);
 
             await Assert.That(Lf(result.Message)).IsEqualTo(
                 "Snapshot did not match the baseline.\n"
@@ -100,7 +102,7 @@ internal sealed class FailureMessageTests
                 + " a\n"
                 + " b\n"
                 + " \n"
-                + "(no per-line differences: the content differs only in line endings, which the line view normalizes away. expected: LF, actual: CRLF. Normalize with SnapshotOptions line-ending handling (for example NormalizeToLF), or enforce a consistent ending with a .gitattributes 'eol=lf' rule.)\n"
+                + "(no per-line differences: the content differs only in line endings, which the line view does not show. expected: LF, actual: CRLF. A snapshot compares them only under LineEndingMode = Ordinal: leave LineEndingMode at its default (NormalizeToLF) to ignore them, or enforce one ending with a .gitattributes 'eol=lf' rule.)\n"
                 + "\n"
                 + "To accept the change, copy the actual file over the expected file\n"
                 + "(for an .expected.txt file in the build output's Snapshots/ folder, over the one at the matching path in the project's Snapshots/ folder),\n"

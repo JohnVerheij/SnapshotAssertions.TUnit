@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** **`SnapshotOptions.LineEndingMode`** defaults to `NormalizeToLF` instead of `Ordinal`. `SnapshotOptions.Default`, `MatchesSnapshot()` and `MatchesSnapshotFile()` without options, and every `SnapshotOptions` that does not set `LineEndingMode` now compare CRLF, LF and CR as the same line break, and accept mode and the `.actual` file write LF line breaks. A baseline that matched before still matches; a test that relied on a difference in line endings alone failing now passes. For output whose line endings are the contract, set `LineEndingMode = SnapshotLineEndingMode.Ordinal`, which compares them and writes the content's own line endings, as before. `SnapshotComparer.Normalize` with the default options now turns CRLF and CR into LF. `SnapshotOptions.NormalizedLineEndings` is unchanged; it now differs from the default only by ignoring the final newline.
 - **`SnapshotEvaluator.EvaluateAsync(string, SnapshotPaths, SnapshotOptions, bool?, CancellationToken)`** takes `acceptModeOverride` without a default. A call that leaves it out now binds the new form above with the same behavior, including `EvaluateAsync(content, paths, options, default)` and `EvaluateAsync(content, paths, options, cancellationToken: ct)`, which still read accept mode from the environment.
+- **The line-ending hint** of a mismatch whose content differs only in line endings (`LineDiffRenderer.Render`, and so `MatchesSnapshot()` with `LineEndingMode = Ordinal`) now says that a snapshot compares line endings only under `Ordinal` and that the default ignores them.
 - **`MatchesSnapshot()`**, **`MatchesSnapshotFile()`** and the renderer forms of **`MatchesSnapshot`** pass the running test's cancellation token to the file access, as `MatchesDocumentBlock()` does, so a test timeout also ends a retry on a shared file.
 
 ## [0.11.0] - 2026-11-24: generated blocks in documents

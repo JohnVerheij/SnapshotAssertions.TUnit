@@ -133,8 +133,7 @@ internal sealed class SnapshotComparerTests
     public async Task Ordinal_TrimTrailingPerLine_PreservesOriginalTerminators(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // Ordinal is the default LineEndingMode; only trailing-whitespace trimming is enabled.
-        var options = SnapshotOptions.Default with { TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
+        var options = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal, TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
         var normalized = SnapshotComparer.Normalize("a  \r\nb  \n", options);
         await Assert.That(normalized).IsEqualTo("a\r\nb\n");
     }
@@ -146,7 +145,7 @@ internal sealed class SnapshotComparerTests
     public async Task Ordinal_TrimTrailingPerLine_CrlfVersusLf_Mismatch(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var options = SnapshotOptions.Default with { TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
+        var options = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal, TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
         await Assert.That(SnapshotComparer.AreEqual("a \r\nb", "a \nb", options)).IsFalse();
     }
 
@@ -157,7 +156,7 @@ internal sealed class SnapshotComparerTests
     public async Task Ordinal_ForbiddenTrailingNewline_PreservesTerminatorAndFailsComparison(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var options = SnapshotOptions.Default with { TrailingNewline = SnapshotTrailingNewline.Forbidden };
+        var options = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal, TrailingNewline = SnapshotTrailingNewline.Forbidden };
         await Assert.That(SnapshotComparer.Normalize("a\r\nb\r\n", options)).IsEqualTo("a\r\nb\r\n");
         await Assert.That(SnapshotComparer.AreEqual("a\r\nb\r\n", "a\r\nb", options)).IsFalse();
         await Assert.That(SnapshotComparer.AreEqual("a\r\nb", "a\r\nb", options)).IsTrue();
@@ -178,7 +177,7 @@ internal sealed class SnapshotComparerTests
     public async Task Ordinal_TrimTrailingPerLine_EmptyContent_StaysEmpty(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var options = SnapshotOptions.Default with { TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
+        var options = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal, TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
         await Assert.That(SnapshotComparer.Normalize(string.Empty, options)).IsEqualTo(string.Empty);
     }
 
@@ -188,7 +187,7 @@ internal sealed class SnapshotComparerTests
     public async Task Ordinal_TrimTrailingPerLine_PreservesBareCarriageReturn(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var options = SnapshotOptions.Default with { TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
+        var options = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal, TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
         await Assert.That(SnapshotComparer.Normalize("a \rb \r", options)).IsEqualTo("a\rb\r");
     }
 

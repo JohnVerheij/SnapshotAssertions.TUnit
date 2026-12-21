@@ -61,6 +61,48 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(File.Exists(paths.ActualFilePath)).IsFalse();
     }
 
+    /// <summary>By default line breaks are normalized: a CRLF baseline (a checkout with other line endings) matches LF
+    /// content, and a mixed one does too.</summary>
+    [Test]
+    [Arguments("a\r\nb\r\n")]
+    [Arguments("a\r\nb\n")]
+    [Arguments("a\rb\r")]
+    public async Task DefaultOptions_BaselineWithOtherLineEndings_Matches(string baseline, CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync("a\nb\n", expectedContent: baseline, cancellationToken).ConfigureAwait(false);
+
+        var result = await SnapshotEvaluator.EvaluateAsync("a\nb\n", paths, SnapshotOptions.Default, false, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+    }
+
+    /// <summary>By default accept mode writes LF line breaks, whatever the content had.</summary>
+    [Test]
+    public async Task DefaultOptions_Accept_WritesLf(CancellationToken cancellationToken)
+    {
+        var dir = CreateTempDirectory();
+        var paths = new SnapshotPaths(Path.Combine(dir, "lf.expected.txt"), Path.Combine(dir, "lf.actual.txt"));
+
+        var result = await SnapshotEvaluator.EvaluateAsync("a\r\nb\r\n", paths, SnapshotOptions.Default, true, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(result.IsPass).IsTrue();
+        await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken).ConfigureAwait(false)).IsEqualTo("a\nb\n");
+    }
+
+    /// <summary>Under <see cref="SnapshotLineEndingMode.Ordinal"/> the line endings still count: CRLF content does not
+    /// match an LF baseline, and the actual file keeps the CRLF line breaks.</summary>
+    [Test]
+    public async Task OrdinalOptions_CrlfVersusLf_MismatchesAndWritesCrlf(CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync("a\r\nb\r\n", expectedContent: "a\nb\n", cancellationToken).ConfigureAwait(false);
+        var ordinal = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal };
+
+        var result = await SnapshotEvaluator.EvaluateAsync("a\r\nb\r\n", paths, ordinal, false, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Mismatched);
+        await Assert.That(await File.ReadAllTextAsync(paths.ActualFilePath, cancellationToken).ConfigureAwait(false)).IsEqualTo("a\r\nb\r\n");
+    }
+
     /// <summary>Mismatched content produces a Mismatched outcome with the actual file
     /// written and a non-empty diff.</summary>
     [Test]
