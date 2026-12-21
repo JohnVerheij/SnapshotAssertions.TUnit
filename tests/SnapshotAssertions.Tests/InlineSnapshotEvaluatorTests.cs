@@ -581,7 +581,8 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct)).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("the call holds \"other\" instead, written by another test process");
+        await Assert.That(exception!.Message).Contains("the call holds \"other\" instead, written by another test process")
+            .And.Contains("per target framework or per [Arguments] row cannot be one inline snapshot");
     }
 
     /// <summary>A symbolic link is refused, as replacing it would turn it into a file. Skipped where the process may not

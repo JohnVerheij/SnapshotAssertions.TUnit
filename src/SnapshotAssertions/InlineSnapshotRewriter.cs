@@ -182,7 +182,7 @@ internal static class InlineSnapshotRewriter
     private static InvalidOperationException NotFound(string text, List<InlineCall> onLine, InlineSnapshotSite site)
     {
         if (onLine is [{ Kind: InlineArgumentKind.Literal } only])
-            return new InvalidOperationException(Format("Accept mode cannot rewrite the call to {0} at {1}: the call holds {2} instead, written by another test process (such as the run of another target framework) with a different value. Content that differs per target framework cannot be one inline snapshot: use MatchesSnapshot() with a name per framework.", site.MethodName, Where(site), FirstLine(Argument(text, only))));
+            return new InvalidOperationException(Format("Accept mode cannot rewrite the call to {0} at {1}: the call holds {2} instead, written by another test process (such as the run of another target framework) with a different value. Content that differs per target framework or per [Arguments] row cannot be one inline snapshot: give each value its own call, or use MatchesSnapshot(), which names a baseline per row and can take a name per framework.", site.MethodName, Where(site), FirstLine(Argument(text, only))));
 
         return new InvalidOperationException(Format("Accept mode cannot find the call to {0} at {1} whose expected value is {2}: the source file changed since the build (edited, or rewritten by another test process, such as the run of another target framework). Rebuild and run with SNAPSHOT_ACCEPT=1 again.", site.MethodName, Where(site), FirstLine(site.ExpectedExpression)));
     }
