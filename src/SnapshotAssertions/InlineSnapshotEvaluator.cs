@@ -10,15 +10,15 @@ namespace SnapshotAssertions;
 /// <see cref="InlineSnapshotResult"/> into their framework's pass/fail vocabulary.
 /// </summary>
 /// <remarks>
-/// Accept mode finds the call by its method name on the recorded line in the calling member, and tells calls on one
-/// line apart by their expected source text.
+/// Accept mode finds the call in the text the build compiled, by its method name on the recorded line in the calling
+/// member and its expected source text, and takes the call at the same place among the calls of the method in the file.
 /// It rewrites only an absent argument, <see langword="null"/> or a string literal without interpolation, and refuses
 /// with an <see cref="InvalidOperationException"/> what it cannot do safely. It rewrites a source file only when the file
 /// is the text the build compiled (the checksum the compiler recorded in the test assembly's portable PDB) or that text as
-/// accept mode rewrote it; a journal next to the file's lock file lets every process of the build move a recorded line by
-/// the rewrites above it. Rewrites of one file run one at a time, within a process and across processes. A call that
-/// another process already rewrote with the same value passes. In accept mode a matching value is checked against the
-/// source file too, when the file can be trusted.
+/// accept mode rewrote it, which a journal next to the file's lock file records for every process of the build. Rewrites
+/// of one file run one at a time, within a process and across processes. A call that another process already rewrote
+/// with the same value passes. In accept mode a matching value is checked against the source file too, when the file can
+/// be trusted.
 /// </remarks>
 public static class InlineSnapshotEvaluator
 {

@@ -24,20 +24,19 @@ internal static class CompiledSourceChecksums
 
     /// <summary>Checksums registered for a path directly, ahead of the PDBs; for tests, which compile no PDB for their
     /// temporary source files.</summary>
-    private static readonly ConcurrentDictionary<string, string?> Registered = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, RecordedChecksum> Registered = new(StringComparer.Ordinal);
 
     /// <summary>Lets one caller read the PDBs next to the test binary while the others wait.</summary>
     private static readonly SemaphoreSlim LoadGate = new(1, 1);
 
     /// <summary>The checksums of the PDBs next to the test binary, once read.</summary>
-    private static Dictionary<string, string?>? s_fromPdbs;
+    private static Dictionary<string, RecordedChecksum>? s_fromPdbs;
 
     /// <summary>Returns the checksum the compiler recorded for a source file.</summary>
     /// <param name="recordedPath">The path as <c>[CallerFilePath]</c> recorded it.</param>
     /// <param name="cancellationToken">A token to cancel the wait for another caller's read.</param>
-    /// <returns>The SHA-256 as hexadecimal digits, or <see langword="null"/> when no PDB records the file, a PDB records it
-    /// with another algorithm, or two PDBs record different checksums for it.</returns>
-    internal static async Task<string?> FindAsync(string recordedPath, CancellationToken cancellationToken)
+    /// <returns>What the PDBs record, or <see langword="null"/> when none records the file.</returns>
+    internal static async Task<RecordedChecksum?> FindAsync(string recordedPath, CancellationToken cancellationToken)
     {
         if (Registered.TryGetValue(recordedPath, out var registered))
             return registered;
@@ -48,7 +47,7 @@ internal static class CompiledSourceChecksums
     /// <summary>Reads the PDBs next to the test binary, the first time only.</summary>
     /// <param name="cancellationToken">A token to cancel the wait for another caller's read.</param>
     /// <returns>The checksums by document path.</returns>
-    private static async Task<Dictionary<string, string?>> LoadOnceAsync(CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, RecordedChecksum>> LoadOnceAsync(CancellationToken cancellationToken)
     {
         await LoadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -65,8 +64,14 @@ internal static class CompiledSourceChecksums
 
     /// <summary>Registers the checksum of a source file, as a build would have recorded it.</summary>
     /// <param name="recordedPath">The path as <c>[CallerFilePath]</c> would record it.</param>
-    /// <param name="checksum">The checksum, or <see langword="null"/> for none.</param>
-    internal static void Register(string recordedPath, string? checksum) => Registered[recordedPath] = checksum;
+    /// <param name="checksum">What the PDBs would record.</param>
+    internal static void Register(string recordedPath, RecordedChecksum checksum) => Registered[recordedPath] = checksum;
+
+    /// <summary>Registers the SHA-256 of a source file, as a build would have recorded it.</summary>
+    /// <param name="recordedPath">The path as <c>[CallerFilePath]</c> would record it.</param>
+    /// <param name="checksum">The SHA-256 as hexadecimal digits.</param>
+    internal static void Register(string recordedPath, string checksum)
+        => Register(recordedPath, new RecordedChecksum(RecordedChecksumState.Sha256, checksum));
 
     /// <summary>Returns the SHA-256 of bytes as hexadecimal digits, the form of a compiled checksum.</summary>
     /// <param name="bytes">The bytes.</param>
@@ -77,9 +82,9 @@ internal static class CompiledSourceChecksums
     /// the folder's assemblies that have no PDB file. A file that is not a portable PDB or an assembly is skipped.</summary>
     /// <param name="folder">The folder.</param>
     /// <returns>The checksums by document path.</returns>
-    internal static async Task<Dictionary<string, string?>> LoadAsync(string folder)
+    internal static async Task<Dictionary<string, RecordedChecksum>> LoadAsync(string folder)
     {
-        var checksums = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var checksums = new Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
         foreach (var pdb in Directory.EnumerateFiles(folder, "*.pdb"))
             await ReadAsync(pdb, checksums, embedded: false).ConfigureAwait(false);
         foreach (var assembly in Directory.EnumerateFiles(folder, "*.dll").Where(static assembly => !File.Exists(Path.ChangeExtension(assembly, ".pdb"))))
@@ -88,37 +93,38 @@ internal static class CompiledSourceChecksums
         return checksums;
     }
 
-    /// <summary>Adds a document's checksum, or marks it as having none when another PDB recorded a different one.</summary>
+    /// <summary>Adds a document's checksum, or marks it as conflicting when another PDB recorded a different one.</summary>
     /// <param name="checksums">The checksums by document path.</param>
     /// <param name="path">The document path.</param>
-    /// <param name="checksum">Its checksum, or <see langword="null"/> for one of another algorithm.</param>
-    internal static void Add(Dictionary<string, string?> checksums, string path, string? checksum)
+    /// <param name="checksum">What this PDB records.</param>
+    internal static void Add(Dictionary<string, RecordedChecksum> checksums, string path, RecordedChecksum checksum)
     {
-        if (checksums.TryGetValue(path, out var earlier) && !string.Equals(earlier, checksum, StringComparison.Ordinal))
-            checksum = null;
+        if (checksums.TryGetValue(path, out var earlier) && earlier != checksum)
+            checksum = new RecordedChecksum(RecordedChecksumState.Conflicting, string.Empty);
         checksums[path] = checksum;
     }
 
     /// <summary>Returns a document's checksum as hexadecimal digits when it is a SHA-256, the compiler's default.</summary>
     /// <param name="algorithm">The PDB hash algorithm identifier.</param>
     /// <param name="hash">The hash.</param>
-    /// <returns>The checksum, or <see langword="null"/> for another algorithm (such as SHA-1).</returns>
-    internal static string? ChecksumOf(Guid algorithm, byte[] hash)
-        => algorithm == Sha256Algorithm ? Convert.ToHexString(hash) : null;
+    /// <returns>The checksum, or a state of another algorithm (such as SHA-1).</returns>
+    internal static RecordedChecksum ChecksumOf(Guid algorithm, byte[] hash)
+        => algorithm == Sha256Algorithm
+            ? new RecordedChecksum(RecordedChecksumState.Sha256, Convert.ToHexString(hash))
+            : new RecordedChecksum(RecordedChecksumState.OtherAlgorithm, string.Empty);
 
-    /// <summary>Returns whether an exception means a file records no checksums for accept mode: not a portable PDB or an
-    /// assembly (a Windows PDB), or not readable.</summary>
+    /// <summary>Returns whether an exception from reading a file means the file records no checksums for accept mode:
+    /// anything but a cancellation (not a portable PDB or an assembly, a damaged one, or a file that cannot be read).</summary>
     /// <param name="exception">The exception.</param>
     /// <returns><see langword="true"/> for such an exception.</returns>
-    internal static bool IsUnreadable(Exception exception)
-        => exception is BadImageFormatException or IOException or UnauthorizedAccessException;
+    internal static bool IsUnreadable(Exception exception) => exception is not OperationCanceledException;
 
     /// <summary>Reads the documents of a PDB file, or of the PDB embedded in an assembly.</summary>
     /// <param name="file">The PDB file or the assembly.</param>
     /// <param name="checksums">The checksums by document path.</param>
     /// <param name="embedded">Whether <paramref name="file"/> is an assembly with an embedded PDB.</param>
     /// <returns>A task that completes when the documents are read.</returns>
-    private static async Task ReadAsync(string file, Dictionary<string, string?> checksums, bool embedded)
+    private static async Task ReadAsync(string file, Dictionary<string, RecordedChecksum> checksums, bool embedded)
     {
         try
         {
@@ -131,14 +137,15 @@ internal static class CompiledSourceChecksums
         }
         catch (Exception exception) when (IsUnreadable(exception))
         {
-            // Not a portable PDB (a Windows PDB) or not an assembly, or not readable: it records no checksums for us.
+            // Not a portable PDB (a Windows PDB) or not an assembly, a damaged one, or not readable: it records no
+            // checksums for us.
         }
     }
 
     /// <summary>Reads the documents of the portable PDB embedded in an assembly, if it has one.</summary>
     /// <param name="stream">The assembly.</param>
     /// <param name="checksums">The checksums by document path.</param>
-    private static void ReadEmbedded(Stream stream, Dictionary<string, string?> checksums)
+    private static void ReadEmbedded(Stream stream, Dictionary<string, RecordedChecksum> checksums)
     {
         using var assembly = new PEReader(stream, PEStreamOptions.LeaveOpen);
         foreach (var entry in assembly.ReadDebugDirectory().Where(static entry => entry.Type is DebugDirectoryEntryType.EmbeddedPortablePdb))
@@ -148,7 +155,7 @@ internal static class CompiledSourceChecksums
     /// <summary>Reads the documents of a portable PDB.</summary>
     /// <param name="provider">The PDB.</param>
     /// <param name="checksums">The checksums by document path.</param>
-    private static void ReadDocuments(MetadataReaderProvider provider, Dictionary<string, string?> checksums)
+    private static void ReadDocuments(MetadataReaderProvider provider, Dictionary<string, RecordedChecksum> checksums)
     {
         using (provider)
         {

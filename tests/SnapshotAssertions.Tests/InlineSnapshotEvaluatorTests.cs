@@ -379,18 +379,20 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(x).M(\"a\"); Assert.That(y).M(\"c\");"));
     }
 
-    /// <summary>A call that already holds the value (another process wrote it) passes without a write.</summary>
+    /// <summary>A call that already holds the value (another process of the build wrote it) passes without a write.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Accept_AlreadyUpToDate_NoWrite(CancellationToken ct)
     {
-        var path = await SourceAsync(Method_("Assert.That(x).M(\"new\");"), ct);
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"old\");"), ct);
+        await AcceptAsync("new", path, 5, "\"old\"", ct);
         var written = File.GetLastWriteTimeUtc(path);
 
-        var result = await AcceptAsync("new", path, 5, "\"old\"", ct);
+        var result = await AcceptAsync("new", Elsewhere(path), 5, "\"old\"", ct);
 
         await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
         await Assert.That(File.GetLastWriteTimeUtc(path)).IsEqualTo(written);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"new\")");
     }
 
     /// <summary>A second call below a rewritten multi-line literal is found on its moved line.</summary>
@@ -542,15 +544,16 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(exception!.Message).Contains("was reached with two different values in this run");
     }
 
-    /// <summary>In accept mode a matching value is checked against the file: a call that another process gave a different
-    /// value is refused.</summary>
+    /// <summary>In accept mode a matching value is checked against the file: a call that another process of the build gave
+    /// a different value is refused.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Accept_MatchedButFileHoldsAnotherValue_Refused(CancellationToken ct)
     {
-        var path = await SourceAsync(Method_("Assert.That(x).M(\"x\");"), ct);
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"a\");"), ct);
+        await InlineSnapshotEvaluator.EvaluateAsync("x", Site(path, 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
 
-        var exception = await Assert.That(async () => await InlineSnapshotEvaluator.EvaluateAsync("a", Site(path, 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct))
+        var exception = await Assert.That(async () => await InlineSnapshotEvaluator.EvaluateAsync("a", Site(Elsewhere(path), 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct))
             .Throws<InvalidOperationException>();
 
         await Assert.That(exception!.Message).Contains("the call holds \"x\" instead");
@@ -622,7 +625,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("a", path, 5, null, ct)).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("no PDB next to the test assembly records a checksum for its source file");
+        await Assert.That(exception!.Message).Contains("no PDB in the test assembly's folder records a checksum for the source file");
     }
 
     /// <summary>A matching value is not checked where it cannot be: a file that is not the compiled text, one without a
@@ -681,7 +684,7 @@ internal sealed class InlineSnapshotEvaluatorTests
             .Throws<InvalidOperationException>();
 
         await Assert.That(passed.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
-        await Assert.That(exception!.Message).Contains("another test process (such as the run of another target framework) passed it with its current value");
+        await Assert.That(exception!.Message).Contains("another test process of this build (such as the run of another target framework, or an earlier accepting run without a rebuild) passed it with its current value");
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"a\")");
     }
 
@@ -710,7 +713,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         var thisFile = ThisFile();
         var checksums = await CompiledSourceChecksums.LoadAsync(AppContext.BaseDirectory);
 
-        await Assert.That(checksums[thisFile]).IsEqualTo(CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(thisFile, ct)));
+        await Assert.That(checksums[thisFile]).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(thisFile, ct))));
         await Assert.That(await CompiledSourceChecksums.FindAsync(thisFile, ct)).IsEqualTo(checksums[thisFile]);
         await Assert.That(await CompiledSourceChecksums.FindAsync("/no/such/File.cs", ct)).IsNull();
     }
@@ -731,7 +734,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(checksums).IsEmpty();
     }
 
-    /// <summary>Only a SHA-256 checksum counts, and only a bad image or an unreadable file is skipped.</summary>
+    /// <summary>Only a SHA-256 checksum counts, and a file that fails to read in any way but a cancellation is skipped.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task CompiledSourceChecksums_AlgorithmAndUnreadableFiles(CancellationToken ct)
@@ -740,68 +743,157 @@ internal sealed class InlineSnapshotEvaluatorTests
         var sha1 = new Guid("ff1816ec-aa5e-4d10-87f7-6f4963833460");
         var sha256 = new Guid("8829d00f-11b8-4213-878b-770e8597ac16");
 
-        await Assert.That(CompiledSourceChecksums.ChecksumOf(sha256, [0xAB, 0x01])).IsEqualTo("AB01");
-        await Assert.That(CompiledSourceChecksums.ChecksumOf(sha1, [0xAB, 0x01])).IsNull();
+        await Assert.That(CompiledSourceChecksums.ChecksumOf(sha256, [0xAB, 0x01])).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, "AB01"));
+        await Assert.That(CompiledSourceChecksums.ChecksumOf(sha1, [0xAB, 0x01]).State).IsEqualTo(RecordedChecksumState.OtherAlgorithm);
         await Assert.That(CompiledSourceChecksums.IsUnreadable(new BadImageFormatException())).IsTrue();
-        await Assert.That(CompiledSourceChecksums.IsUnreadable(new IOException())).IsTrue();
-        await Assert.That(CompiledSourceChecksums.IsUnreadable(new UnauthorizedAccessException())).IsTrue();
-        await Assert.That(CompiledSourceChecksums.IsUnreadable(new InvalidOperationException())).IsFalse();
+        await Assert.That(CompiledSourceChecksums.IsUnreadable(new OverflowException())).IsTrue();
+        await Assert.That(CompiledSourceChecksums.IsUnreadable(new OperationCanceledException())).IsFalse();
     }
 
-    /// <summary>A document two PDBs record with different checksums has none.</summary>
+    /// <summary>A document two PDBs record with different checksums is conflicting.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task CompiledSourceChecksums_DifferentChecksumsMakeNone(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var checksums = new System.Collections.Generic.Dictionary<string, string?>(StringComparer.Ordinal);
+        var checksums = new System.Collections.Generic.Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
+        var aa = new RecordedChecksum(RecordedChecksumState.Sha256, "AA");
 
-        CompiledSourceChecksums.Add(checksums, "a.cs", "AA");
-        CompiledSourceChecksums.Add(checksums, "a.cs", "AA");
-        CompiledSourceChecksums.Add(checksums, "b.cs", "BB");
-        CompiledSourceChecksums.Add(checksums, "b.cs", "CC");
+        CompiledSourceChecksums.Add(checksums, "a.cs", aa);
+        CompiledSourceChecksums.Add(checksums, "a.cs", aa);
+        CompiledSourceChecksums.Add(checksums, "b.cs", new RecordedChecksum(RecordedChecksumState.Sha256, "BB"));
+        CompiledSourceChecksums.Add(checksums, "b.cs", new RecordedChecksum(RecordedChecksumState.Sha256, "CC"));
 
-        await Assert.That(checksums["a.cs"]).IsEqualTo("AA");
-        await Assert.That(checksums["b.cs"]).IsNull();
+        await Assert.That(checksums["a.cs"]).IsEqualTo(aa);
+        await Assert.That(checksums["b.cs"].State).IsEqualTo(RecordedChecksumState.Conflicting);
     }
 
-    /// <summary>A journal file round-trips; a missing, foreign or damaged one, or one cut short, reads as none.</summary>
+    /// <summary>A journal file round-trips with its copy of the compiled text; a missing, foreign or damaged one, or one
+    /// cut short, reads as none.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Journal_ReadAndWrite(CancellationToken ct)
     {
         var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
         var path = Path.Combine(folder, "a.journal");
-        var journal = new InlineRewriteJournal("BASE", "NOW");
-        journal.Shifts.Add((5, 3));
-        journal.Shifts.Add((9, -2));
-        journal.Kept.Add(InlineRewriteJournal.CallKey(7, "\"a\""));
-        await journal.WriteAsync(path, ct);
+        var journal = new InlineRewriteJournal("BASE", "NOW", isNew: true);
+        journal.Kept.Add(7);
+        journal.Kept.Add(0);
+        await journal.WriteAsync(path, [1, 2, 3], ct);
+        journal.Checksum = "LATER";
+        await journal.WriteAsync(path, [9, 9], ct);
 
         var read = await InlineRewriteJournal.ReadAsync(path, ct);
         await Assert.That(read!.BaseChecksum).IsEqualTo("BASE");
-        await Assert.That(read.Checksum).IsEqualTo("NOW");
-        await Assert.That(read.Shifts).IsEquivalentTo([(5, 3), (9, -2)]);
-        await Assert.That(read.Kept).Contains(InlineRewriteJournal.CallKey(7, "\"a\""));
-        await Assert.That(InlineRewriteJournal.CallKey(7, null)).IsNotEqualTo(InlineRewriteJournal.CallKey(7, "\"a\""));
+        await Assert.That(read.Checksum).IsEqualTo("LATER");
+        await Assert.That(read.Kept).IsEquivalentTo([0, 7]);
+        await Assert.That(read.IsNew).IsFalse();
+        await Assert.That(await File.ReadAllBytesAsync(InlineRewriteJournal.BasePath(path), ct)).IsEquivalentTo(new byte[] { 1, 2, 3 });
 
         await Assert.That(await InlineRewriteJournal.ReadAsync(Path.Combine(folder, "missing.journal"), ct)).IsNull();
-        const string header = "SnapshotAssertions inline rewrite journal 2\n";
+        const string header = "SnapshotAssertions inline rewrite journal 3\n";
         foreach (var damaged in new[]
         {
-            "other\nbase A\nchecksum B\n",
+            "SnapshotAssertions inline rewrite journal 2\nbase A\nchecksum B\n",
             header + "base A\n",
             header + "origin A\nchecksum B\n",
-            header + "base A\nshift 5 3\n",
+            header + "base A\nkeep 5\n",
             header + "base A\nchecksum \n",
-            header + "base A\nshift 5\nchecksum B\n",
-            header + "base A\nshift x 1\nchecksum B\n",
-            header + "base A\nshift 5 y\nchecksum B\n",
-            header + "base A\nmove 5 1\nchecksum B\n",
+            header + "base A\nkeep x\nchecksum B\n",
+            header + "base A\nkeep -1\nchecksum B\n",
+            header + "base A\nshift 5 3\nchecksum B\n",
         })
         {
             await File.WriteAllTextAsync(path, damaged, ct);
             await Assert.That(await InlineRewriteJournal.ReadAsync(path, ct)).IsNull().Because(damaged);
+        }
+    }
+
+    /// <summary>Two calls on one line, where one call's new value is the other's compiled text: a second process of the
+    /// build finds each call by its place, not by its text, and finds both up to date.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_SecondProcess_ValueThatIsAnotherCallsText_FoundByPlace(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(a).M(\"1\"); Assert.That(b).M(\"2\");"), ct);
+
+        await AcceptAsync("0", path, 5, "\"1\"", ct);
+        await AcceptAsync("1", path, 5, "\"2\"", ct);
+        var first = await AcceptAsync("0", Elsewhere(path), 5, "\"1\"", ct);
+        var second = await AcceptAsync("1", Elsewhere(path), 5, "\"2\"", ct);
+
+        await Assert.That(first.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(second.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(a).M(\"0\"); Assert.That(b).M(\"1\");"));
+    }
+
+    /// <summary>A multi-line literal that a rewrite makes one line puts a later call on an earlier call's line: a second
+    /// process still writes into the right call.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_SecondProcess_LinesMerged_WritesTheRightCall(CancellationToken ct)
+    {
+        var raw = "\"\"\"\n            old\n            \"\"\"";
+        var path = await SourceAsync(Method_("Assert.That(w).M(); Assert.That(x).M(" + raw + "); Assert.That(v).M();"), ct);
+
+        await AcceptAsync("new", path, 5, raw, ct);
+        await AcceptAsync("W-VALUE", Elsewhere(path), 5, null, ct);
+
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(w).M(\"W-VALUE\"); Assert.That(x).M(\"new\"); Assert.That(v).M();"));
+    }
+
+    /// <summary>A PDB that records another algorithm, or two PDBs that disagree, give their own refusal.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_UnusableChecksum_NamesTheReason(CancellationToken ct)
+    {
+        var sha1 = await SourceAsync(Method_("Assert.That(x).M();"), ct, compiled: false);
+        CompiledSourceChecksums.Register(sha1, new RecordedChecksum(RecordedChecksumState.OtherAlgorithm, string.Empty));
+        var conflicting = await SourceAsync(Method_("Assert.That(x).M();"), ct, compiled: false);
+        CompiledSourceChecksums.Register(conflicting, new RecordedChecksum(RecordedChecksumState.Conflicting, string.Empty));
+
+        var other = await Assert.That(async () => await AcceptAsync("a", sha1, 5, null, ct)).Throws<InvalidOperationException>();
+        var two = await Assert.That(async () => await AcceptAsync("a", conflicting, 5, null, ct)).Throws<InvalidOperationException>();
+
+        await Assert.That(other!.Message).Contains("with another algorithm than SHA-256");
+        await Assert.That(two!.Message).Contains("two PDBs in the test assembly's folder record different checksums");
+    }
+
+    /// <summary>A file that its journal describes but that the scanner cannot read (written by something that also
+    /// rewrote the journal) is refused with the scanner's line.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_TrustedFileTheScannerCannotRead_Refused(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M();\n        Assert.That(y).M();"), ct);
+        await AcceptAsync("a", path, 5, null, ct);
+        await File.AppendAllTextAsync(path, "\"open\n", ct);
+        var journalPath = JournalBase(path)[..^".base".Length];
+        var journal = (await InlineRewriteJournal.ReadAsync(journalPath, ct))!;
+        journal.Checksum = CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(path, ct));
+        await journal.WriteAsync(journalPath, [], ct);
+
+        var exception = await Assert.That(async () => await AcceptAsync("b", path, 6, null, ct)).Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("cannot read the C# source of").And.Contains("at line 9, a string literal is not closed");
+    }
+
+    /// <summary>After a rewrite, a missing or changed copy of the compiled text is not trusted.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_CompiledCopyMissingOrChanged_Refused(CancellationToken ct)
+    {
+        var missing = await SourceAsync(Method_("Assert.That(x).M();\n        Assert.That(y).M();"), ct);
+        var changed = await SourceAsync(Method_("Assert.That(x).M();\n        Assert.That(y).M();"), ct);
+        await AcceptAsync("a", missing, 5, null, ct);
+        await AcceptAsync("a", changed, 5, null, ct);
+        File.Delete(JournalBase(missing));
+        await File.AppendAllTextAsync(JournalBase(changed), "x", ct);
+
+        foreach (var path in new[] { missing, changed })
+        {
+            var exception = await Assert.That(async () => await AcceptAsync("b", path, 6, null, ct)).Throws<InvalidOperationException>();
+            await Assert.That(exception!.Message).Contains("the source file is not the text this build compiled");
         }
     }
 
@@ -880,7 +972,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct, member: "Other")).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("cannot find the call to M at").And.Contains("whose expected value is \"old\": the source file does not hold it where the build recorded it");
+        await Assert.That(exception!.Message).Contains("cannot find the call to M at").And.Contains("whose expected value is \"old\": the compiled text does not hold it where the build recorded it");
     }
 
     /// <summary>An expected expression shown in a refusal is cut to its first line and sixty characters.</summary>
@@ -926,14 +1018,15 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("Assert.That(x).M(\"\"\"\n    a\n    b\n    \"\"\");");
     }
 
-    /// <summary>A call that holds a third value (another process wrote a different one) is refused.</summary>
+    /// <summary>A call that holds a third value (another process of the build wrote a different one) is refused.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Accept_ThirdValue_Refused(CancellationToken ct)
     {
-        var path = await SourceAsync(Method_("Assert.That(x).M(\"other\");"), ct);
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"old\");"), ct);
+        await AcceptAsync("other", path, 5, "\"old\"", ct);
 
-        var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct)).Throws<InvalidOperationException>();
+        var exception = await Assert.That(async () => await AcceptAsync("new", Elsewhere(path), 5, "\"old\"", ct)).Throws<InvalidOperationException>();
 
         await Assert.That(exception!.Message).Contains("the call holds \"other\" instead, written by another test process")
             .And.Contains("per target framework or per [Arguments] row cannot be one inline snapshot");
@@ -1030,6 +1123,16 @@ internal sealed class InlineSnapshotEvaluatorTests
     /// <param name="path">Filled by the compiler.</param>
     /// <returns>The path.</returns>
     private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
+    /// <summary>Returns the path of the copy of the compiled text kept next to a source file's journal.</summary>
+    /// <param name="path">The source file.</param>
+    /// <returns>The copy's path.</returns>
+    private static string JournalBase(string path)
+    {
+        var lockFolder = Path.GetDirectoryName(ExclusiveFileGate.LockFilePath(Path.GetFullPath(path), "source-"))!;
+        var name = "source-" + CompiledSourceChecksums.Of(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Path.GetFullPath(path).AsSpan()))[..32] + ".journal";
+        return InlineRewriteJournal.BasePath(Path.Combine(lockFolder, name));
+    }
 
     /// <summary>Returns another spelling of a source file's path, as a second test process would record a call: a
     /// different key for this process's per-call memory, the same file and lock.</summary>
