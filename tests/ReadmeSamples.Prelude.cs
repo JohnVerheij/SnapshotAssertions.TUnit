@@ -85,6 +85,15 @@ public static class AuditLogRenderer
     public static string Render(Order order) => order.Status;
 }
 
+/// <summary>Renders the one-line summary of an order in the README samples.</summary>
+public static class OrderSummary
+{
+    /// <summary>Renders the summary.</summary>
+    /// <param name="order">The order.</param>
+    /// <returns>The summary text.</returns>
+    public static string For(Order order) => order.Status;
+}
+
 /// <summary>A stand-in for the custom scrubber of the README cookbook.</summary>
 public sealed class OtelTraceIdScrubber : SnapshotScrubber
 {
@@ -188,6 +197,9 @@ public partial class Prelude
     /// <summary>A diagnostic.</summary>
     protected string diagnostic = string.Empty;
 
+    /// <summary>A status line with runtime counters.</summary>
+    protected string heartbeat = string.Empty;
+
     /// <summary>Gets the repository root the samples read golden files from.</summary>
     protected static string RepoRoot => Directory.GetCurrentDirectory();
 
@@ -207,5 +219,10 @@ public partial class Prelude
     /// <param name="statusCode">The status code.</param>
     /// <returns>The response text.</returns>
     protected static string RenderResponse(string route, int statusCode) => route + statusCode;
+
+    /// <summary>Renders the timeline of an order, one line per event.</summary>
+    /// <param name="order">The order.</param>
+    /// <returns>The timeline text.</returns>
+    protected static string RenderTimeline(Order order) => order.Status;
 }
 }
