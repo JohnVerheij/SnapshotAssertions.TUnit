@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -686,12 +687,12 @@ internal sealed class DocumentBlockEvaluatorTests
             {
                 // The guard again: the platform analyzer does not carry the one above into a lambda.
                 if (!OperatingSystem.IsWindows())
-                    await ExclusiveFileGate.EnsurePrivateFolderAsync(refusing, static (_, _) => throw new UnauthorizedAccessException("Not allowed."), user, cancellationToken);
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(refusing, static (_, _) => throw new UnauthorizedAccessException("Not allowed."), user, null, cancellationToken);
             }).Throws<IOException>();
         var ignored = await Assert.That(async () =>
             {
                 if (!OperatingSystem.IsWindows())
-                    await ExclusiveFileGate.EnsurePrivateFolderAsync(ignoring, static (_, _) => { }, user, cancellationToken);
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(ignoring, static (_, _) => { }, user, null, cancellationToken);
             }).Throws<IOException>();
 
         await Assert.That(refused!.Message).Contains("can be read or entered by other users, and its mode cannot be changed");
@@ -719,12 +720,110 @@ internal sealed class DocumentBlockEvaluatorTests
             {
                 // The guard again: the platform analyzer does not carry the one above into a lambda.
                 if (!OperatingSystem.IsWindows())
-                    await ExclusiveFileGate.EnsurePrivateFolderAsync(folder, File.SetUnixFileMode, other, cancellationToken);
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(folder, File.SetUnixFileMode, other, null, cancellationToken);
             }).Throws<IOException>();
 
         await Assert.That(exception!.Message).Contains("belongs to another user");
         await Assert.That(File.GetUnixFileMode(folder)).IsEqualTo(OpenFolder);
         await Assert.That(Directory.EnumerateFileSystemEntries(folder)).IsEmpty();
+    }
+
+    /// <summary>An access list that allows access refuses the lock folder: on a folder on its path, before any missing
+    /// folder is created, and on the lock folder itself; a reader that finds none lets it be used. The reader is a
+    /// stand-in here; on macOS the real one runs in <see cref="LockFolder_MacAccessLists"/>.</summary>
+    [Test]
+    public async Task LockFolder_AccessListThatAllows_Refused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes.");
+            return;
+        }
+
+        var holder = CreateTempDirectory();
+        var parent = CreateTempDirectory();
+        var existing = Path.Combine(parent, "locks");
+        Directory.CreateDirectory(existing, PrivateFolder);
+        var user = await ExclusiveFileGate.UserIdAsync(ProcessStatus, cancellationToken);
+
+        var beforeCreating = await Assert.That(async () =>
+            {
+                // The guard again: the platform analyzer does not carry the one above into a lambda.
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(Path.Combine(holder, "cache", "locks"), File.SetUnixFileMode, user, path => string.Equals(path, holder, StringComparison.Ordinal), cancellationToken);
+            }).Throws<IOException>();
+        var onItsPath = await Assert.That(async () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(existing, File.SetUnixFileMode, user, path => string.Equals(path, parent, StringComparison.Ordinal), cancellationToken);
+            }).Throws<IOException>();
+        var itself = await Assert.That(async () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(existing, File.SetUnixFileMode, user, path => string.Equals(path, existing, StringComparison.Ordinal), cancellationToken);
+            }).Throws<IOException>();
+        await ExclusiveFileGate.EnsurePrivateFolderAsync(existing, File.SetUnixFileMode, user, static _ => false, cancellationToken);
+
+        await Assert.That(beforeCreating!.Message).Contains($"is under '{holder}', whose access list allows access (an allow entry)");
+        await Assert.That(Directory.Exists(Path.Combine(holder, "cache"))).IsFalse();
+        await Assert.That(onItsPath!.Message).Contains($"is under '{parent}', whose access list allows access");
+        await Assert.That(itself!.Message).Contains($"The lock folder '{existing}' has an access list that allows access");
+    }
+
+    /// <summary>Without a reader (where the mode shows access lists, as on Linux) there is no access-list problem.</summary>
+    [Test]
+    public async Task LockFolder_AccessListProblem_WithoutAReader(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await Assert.That(ExclusiveFileGate.AccessListProblem("locks", ["locks", "holder"], null)).IsNull();
+        await Assert.That(ExclusiveFileGate.AccessListProblem("locks", ["locks", "holder"], static _ => false)).IsNull();
+    }
+
+    /// <summary>On macOS the access list of a folder is read: none, or one that only denies, allows nothing; one with an
+    /// allow entry refuses a lock folder under it; one that cannot be read throws.</summary>
+    [Test]
+    public async Task LockFolder_MacAccessLists(CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Skip.Test("Access lists of macOS.");
+            return;
+        }
+
+        var plain = CreateTempDirectory();
+        var denying = CreateTempDirectory();
+        var allowing = CreateTempDirectory();
+        var closed = CreateTempDirectory();
+        var inside = Path.Combine(closed, "inside");
+        Directory.CreateDirectory(inside, PrivateFolder);
+        try
+        {
+            await AddAccessEntryAsync(denying, "everyone deny delete", cancellationToken);
+            await AddAccessEntryAsync(allowing, "everyone allow list,search", cancellationToken);
+            File.SetUnixFileMode(closed, UnixFileMode.None);
+
+            await Assert.That(MacAccessLists.AllowsAccess(plain)).IsFalse();
+            await Assert.That(MacAccessLists.AllowsAccess(denying)).IsFalse();
+            await Assert.That(MacAccessLists.AllowsAccess(allowing)).IsTrue();
+            await Assert.That(() =>
+                {
+                    if (OperatingSystem.IsMacOS())
+                        MacAccessLists.AllowsAccess(inside);
+                }).Throws<IOException>().WithMessageContaining("cannot be read", StringComparison.Ordinal);
+            File.SetUnixFileMode(closed, PrivateFolder);
+            await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(denying, "locks"), cancellationToken);
+            var exception = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(allowing, "locks"), cancellationToken)).Throws<IOException>();
+
+            await Assert.That(exception!.Message).Contains($"is under '{allowing}', whose access list allows access");
+        }
+        finally
+        {
+            // A deny-delete entry binds the owner too, so the folders could not be removed after the test.
+            File.SetUnixFileMode(closed, PrivateFolder);
+            await RemoveAccessListAsync(denying);
+            await RemoveAccessListAsync(allowing);
+        }
     }
 
     /// <summary>A lock folder under a folder that others can write in without the sticky bit is refused, also further up
@@ -1210,13 +1309,49 @@ internal sealed class DocumentBlockEvaluatorTests
     private static string CreateTempDirectory()
     {
         var directory = Path.Combine(Path.GetTempPath(), "document-block-" + Guid.NewGuid().ToString("N"));
-        // For its user only, whatever the umask: a lock folder in it is used only when no one else can write in it.
+        // For its user only, whatever the umask: a lock folder in it is used only when no one else can write in it. On
+        // Unix by the path the system resolves (on macOS /var is a link to /private/var), as the lock folder's checks
+        // name it.
         if (OperatingSystem.IsWindows())
+        {
             Directory.CreateDirectory(directory);
+        }
         else
+        {
             Directory.CreateDirectory(directory, PrivateFolder);
+            directory = ExclusiveFileGate.FoldersOnPath(directory)[^1];
+        }
+
         TempDirectories.Add(directory);
         return directory;
+    }
+
+    /// <summary>Adds an entry to the access list of a folder on macOS (<c>chmod +a</c>).</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="entry">The entry, such as <c>everyone allow list,search</c>.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    /// <returns>A task that completes when the entry is added.</returns>
+    private static Task AddAccessEntryAsync(string folder, string entry, CancellationToken cancellationToken)
+        => ChmodAsync(["+a", entry, folder], cancellationToken);
+
+    /// <summary>Removes the access list of a folder on macOS (<c>chmod -N</c>).</summary>
+    /// <param name="folder">The folder.</param>
+    /// <returns>A task that completes when the list is removed.</returns>
+    private static Task RemoveAccessListAsync(string folder) => ChmodAsync(["-N", folder], CancellationToken.None);
+
+    /// <summary>Runs <c>/bin/chmod</c> and throws when it fails.</summary>
+    /// <param name="arguments">Its arguments.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    /// <returns>A task that completes when chmod has exited.</returns>
+    private static async Task ChmodAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo("/bin/chmod");
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+        using var chmod = Process.Start(start) ?? throw new InvalidOperationException("chmod did not start.");
+        await chmod.WaitForExitAsync(cancellationToken);
+        if (chmod.ExitCode is not 0)
+            throw new InvalidOperationException($"chmod {string.Join(' ', arguments)} failed with exit code {chmod.ExitCode}.");
     }
 
     private static string Lf(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);

@@ -926,6 +926,9 @@ copies or put a folder of their own in its place:
   before a missing lock folder, or a missing folder on its way, is created;
 - it is created for its user only (mode `700`), as is each missing folder on its way;
 - it must be a folder, not a link, that belongs to the user running the tests and that the test process can write in;
+- on macOS, where a file's mode does not show its access list, no access list of the lock folder or a folder on its
+  path may allow access (an allow entry; one that only denies, as a home folder has, is fine), or be unreadable; the
+  folders on its path are checked before anything is created;
 - one that others can read is made private, and refused when its mode cannot be changed (as on a file system
   without Unix file modes).
 
@@ -1081,11 +1084,15 @@ The document carries the two marker lines, and the block between them:
   on exactly one line; the block ends at the first end marker line after it, so several blocks can share one end
   marker. A marker must not be empty or hold a line break, and the two must differ.
 - **Lines.** Each line of the string ends with `\n` or `\r\n`; the last line break is optional, and `""` is a block
-  of no lines. Empty lines at the start and end of the block count (in Markdown they keep a table apart from the
-  marker lines). The document's line breaks are not compared, so a document checked out with CRLF matches a block
-  built with LF. A line of the block that is a marker line, that ends with a carriage return no line feed follows, or
-  that holds a lone surrogate (half of a UTF-16 pair, which no encoding can write) throws an `ArgumentException`:
-  written into the document, it could not be read back as it was.
+  of no lines. Empty lines at the start and end of the block count. The document's line breaks are not compared, so a
+  document checked out with CRLF matches a block built with LF. A line of the block that is a marker line, that ends
+  with a carriage return no line feed follows, or that holds a lone surrogate (half of a UTF-16 pair, which no
+  encoding can write) throws an `ArgumentException`: written into the document, it could not be read back as it was.
+- **A Markdown table between the markers.** With HTML comment markers (`<!-- ... -->`, as above), GitHub renders a
+  table that starts right after the begin marker and ends right before the end marker; the empty lines in the example
+  are for the reader. With other marker lines, such as plain text or a `[//]: # (...)` comment, start and end the block
+  with an empty line: without them GitHub renders the end marker as one more row of the table, and a `[//]: #` begin
+  marker as text.
 - **Mismatch.** The assertion fails with the document's path and the line of the first difference (`path:line`) and a
   line diff, `-` for the document's lines and `+` for the block's. Nothing is written next to the document.
 - **Accept mode.** With `SNAPSHOT_ACCEPT=1` (and the same CI guard as for baselines), a block that differs is written

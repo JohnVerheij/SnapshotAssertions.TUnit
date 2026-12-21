@@ -216,7 +216,8 @@ internal static class ExclusiveFileGate
     /// <param name="cancellationToken">A token to cancel the check.</param>
     /// <returns>A task that completes when the folder is checked.</returns>
     /// <exception cref="IOException">The folder is a link, belongs to another user, cannot be made private, or is under a
-    /// folder where another user can rename or replace it.</exception>
+    /// folder where another user can rename or replace it; on macOS also when an access list of the folder or a folder on
+    /// its path allows access, or cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder cannot be created or written.</exception>
     internal static async Task EnsureLockFolderAsync(string folder, CancellationToken cancellationToken)
     {
@@ -227,7 +228,8 @@ internal static class ExclusiveFileGate
         }
 
         var user = await UserIdAsync(ProcessStatusFile, cancellationToken).ConfigureAwait(false);
-        await EnsurePrivateFolderAsync(folder, File.SetUnixFileMode, user, cancellationToken).ConfigureAwait(false);
+        Func<string, bool>? allowsAccess = OperatingSystem.IsMacOS() ? MacAccessLists.AllowsAccess : null;
+        await EnsurePrivateFolderAsync(folder, File.SetUnixFileMode, user, allowsAccess, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -236,35 +238,44 @@ internal static class ExclusiveFileGate
     /// another user rename or replace what they hold (<see cref="ReplaceableProblem"/>), and the missing folders are then
     /// created one by one for their user only (a folder that <see cref="Directory.CreateDirectory(string, UnixFileMode)"/>
     /// creates on the way gets the default mode); the lock folder must be a folder rather than a link, and belong to this
-    /// process's user (<see cref="ForeignFolderProblem"/>); the folders on its path are checked again; this process must
-    /// be able to write in it; and one that others can read or enter is made private.
+    /// process's user (<see cref="ForeignFolderProblem"/>); the folders on its path are checked again; on macOS no access
+    /// list of the lock folder or a folder on its path may allow access (<see cref="AccessListProblem"/>); this process
+    /// must be able to write in it; and one that others can read or enter is made private.
     /// </summary>
     /// <param name="folder">The lock folder.</param>
     /// <param name="setMode">Sets a folder's mode: <see cref="File.SetUnixFileMode(string, UnixFileMode)"/>, or a
     /// stand-in in tests, such as one that cannot change it.</param>
     /// <param name="user">The effective user ID of this process (<see cref="UserIdAsync"/>), or a stand-in in
     /// tests.</param>
+    /// <param name="allowsAccess">Whether the access list of a folder allows access: <see cref="MacAccessLists.AllowsAccess"/>
+    /// on macOS, <see langword="null"/> where the mode shows access lists (Linux), or a stand-in in tests.</param>
     /// <param name="cancellationToken">A token to cancel the check.</param>
     /// <returns>A task that completes when the folder is checked.</returns>
     /// <exception cref="IOException">The folder is a link, belongs to another user, cannot be made private, or is under a
-    /// folder where another user can rename or replace it.</exception>
+    /// folder where another user can rename or replace it; on macOS also when an access list of the folder or a folder on
+    /// its path allows access, or cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder cannot be created or written.</exception>
     [UnsupportedOSPlatform("windows")]
-    internal static async Task EnsurePrivateFolderAsync(string folder, Action<string, UnixFileMode> setMode, int user, CancellationToken cancellationToken)
+    internal static async Task EnsurePrivateFolderAsync(string folder, Action<string, UnixFileMode> setMode, int user, Func<string, bool>? allowsAccess, CancellationToken cancellationToken)
     {
         folder = Path.GetFullPath(folder);
         var missing = MissingFolders(folder, out var existing);
         if (missing.Count > 0)
         {
             var holders = FoldersOnPath(existing);
-            ThrowIfProblem(ReplaceableProblem(folder, holders, await ReadStatusesAsync(holders, cancellationToken).ConfigureAwait(false), user));
+            var holderStatuses = await ReadStatusesAsync(holders, cancellationToken).ConfigureAwait(false);
+            ThrowIfProblem(ReplaceableProblem(folder, holders, holderStatuses, user) ?? AccessListProblem(folder, Folders(holders, holderStatuses), allowsAccess));
             foreach (var level in missing)
                 Directory.CreateDirectory(level, UserOnly);
         }
 
-        var onPath = FoldersOnPath(Path.GetDirectoryName(folder)!);
-        var statuses = await ReadStatusesAsync([folder, .. onPath], cancellationToken).ConfigureAwait(false);
-        ThrowIfProblem(ForeignFolderProblem(folder, statuses[0], user) ?? ReplaceableProblem(folder, onPath, statuses[1..], user));
+        List<string> paths = [folder, .. FoldersOnPath(Path.GetDirectoryName(folder)!)];
+        var statuses = await ReadStatusesAsync(paths, cancellationToken).ConfigureAwait(false);
+
+        // The folders on the path before the lock folder: an access list that the lock folder inherited names its source.
+        ThrowIfProblem(ForeignFolderProblem(folder, statuses[0], user)
+            ?? ReplaceableProblem(folder, paths[1..], statuses[1..], user)
+            ?? AccessListProblem(folder, [.. Folders(paths[1..], statuses[1..]), folder], allowsAccess));
         CheckWritable(folder);
         MakePrivate(folder, statuses[0].Mode, setMode);
     }
@@ -331,6 +342,51 @@ internal static class ExclusiveFileGate
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Returns why an access list lets others into the lock folder or a folder on its path, or <see langword="null"/>: on
+    /// macOS an entry that allows something can let another user read the lock folder, or rename or replace what a folder
+    /// on its path holds, whatever the mode says. An entry that denies only takes access away.
+    /// </summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <param name="folders">The folders on the lock folder's path (not the links), then the lock folder when it
+    /// exists.</param>
+    /// <param name="allowsAccess">Whether the access list of a folder allows access, or <see langword="null"/> where the
+    /// mode shows access lists.</param>
+    /// <returns>The problem, or <see langword="null"/>.</returns>
+    internal static string? AccessListProblem(string folder, IReadOnlyList<string> folders, Func<string, bool>? allowsAccess)
+    {
+        if (allowsAccess is null)
+            return null;
+
+        foreach (var path in folders)
+        {
+            if (!allowsAccess(path))
+                continue;
+
+            return string.Equals(path, folder, StringComparison.Ordinal)
+                ? Message("The lock folder '{0}' has an access list that allows access (an allow entry), which its mode does not show. SnapshotAssertions keeps copies of source files there, so it uses only a folder that no other user can reach: remove the access list (chmod -N), or point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own.", folder)
+                : string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' is under '{1}', whose access list allows access (an allow entry), which can let another user in. SnapshotAssertions keeps copies of source files in the lock folder, so it uses only one that no other user can reach: point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own.", MessageText.EscapeLineBreaks(folder), MessageText.EscapeLineBreaks(path));
+        }
+
+        return null;
+    }
+
+    /// <summary>Returns the paths that are folders, leaving out the links.</summary>
+    /// <param name="paths">The paths.</param>
+    /// <param name="statuses">Their statuses, in the same order.</param>
+    /// <returns>The folders.</returns>
+    private static List<string> Folders(List<string> paths, FolderStatus[] statuses)
+    {
+        var folders = new List<string>();
+        for (var i = 0; i < paths.Count; i++)
+        {
+            if (!statuses[i].IsLink)
+                folders.Add(paths[i]);
+        }
+
+        return folders;
     }
 
     /// <summary>
