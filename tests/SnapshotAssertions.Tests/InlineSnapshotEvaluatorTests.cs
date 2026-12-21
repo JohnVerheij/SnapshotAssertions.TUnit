@@ -613,6 +613,22 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(exception!.Message).Contains("the source file changed since the build, other than by accept mode in this run");
     }
 
+    /// <summary>A matching value is not checked against a file that cannot be trusted (edited after the build, or no
+    /// build time): it passes, and only a write would be refused.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_MatchedInAnUntrustedFile_Matches(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"a\");"), ct);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+
+        var edited = await InlineSnapshotEvaluator.EvaluateAsync("a", Site(path, 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
+        var noBuildTime = await InlineSnapshotRewriter.AcceptAsync(Site(Elsewhere(path), 5, "\"a\"", "a"), "a", SnapshotOptions.Default, matched: true, AppContext.BaseDirectory, buildTimeUtc: null, ct);
+
+        await Assert.That(edited.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+        await Assert.That(noBuildTime.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+    }
+
     /// <summary>A journal of an earlier build, or one that does not describe the file as it is, is not used.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]

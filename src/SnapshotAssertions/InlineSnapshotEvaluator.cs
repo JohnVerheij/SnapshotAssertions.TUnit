@@ -17,7 +17,7 @@ namespace SnapshotAssertions;
 /// within a process and across processes, and a journal next to the file's lock file lets every process of the run
 /// move a recorded line by the rewrites above it; a source file that changed since the build in any other way is
 /// refused. A call that another process already rewrote with the same value passes. In accept mode a matching value is
-/// checked against the source file too.
+/// checked against the source file too, when the file has not changed since the build other than by accept mode.
 /// </remarks>
 public static class InlineSnapshotEvaluator
 {

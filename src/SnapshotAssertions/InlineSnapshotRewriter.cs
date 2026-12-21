@@ -165,7 +165,10 @@ internal static class InlineSnapshotRewriter
         var document = await DocumentText.ReadAsync(fullPath, cancellationToken, "The source file '{0}' is not valid {1} text, so accept mode cannot rewrite its inline snapshot. A source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.").ConfigureAwait(false);
         var text = document.Text;
         var journalPath = Path.ChangeExtension(ExclusiveFileGate.LockFilePath(fullPath, LockPrefix), ".journal");
-        var journal = await CurrentJournalAsync(fullPath, text, journalPath, site, buildTimeUtc, cancellationToken).ConfigureAwait(false);
+        var journal = await CurrentJournalAsync(fullPath, text, journalPath, site, buildTimeUtc, refuse: !matched, cancellationToken).ConfigureAwait(false);
+        if (journal is null)
+            return InlineSnapshotResult.Matched(site);
+
         var (finding, call) = FindCall(text, fullPath, site, value, journal);
         if (finding is Finding.Target && !matched)
         {
@@ -184,30 +187,40 @@ internal static class InlineSnapshotRewriter
     /// <summary>
     /// Returns the journal that moves the recorded lines to the file as it is now: the run's journal when it started
     /// after this build and the file is as its last rewrite left it, or a new one when the file has not changed since the
-    /// build.
+    /// build. A matching value is not checked against a file that cannot be trusted.
     /// </summary>
     /// <param name="fullPath">The source file.</param>
     /// <param name="text">Its text now.</param>
     /// <param name="journalPath">The journal file.</param>
     /// <param name="site">The call, for a refusal.</param>
     /// <param name="buildTimeUtc">When the tests were built, or <see langword="null"/>.</param>
+    /// <param name="refuse">Whether a file that cannot be trusted is refused; otherwise (a matching value) no journal is
+    /// returned.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
-    /// <returns>The journal.</returns>
+    /// <returns>The journal, or <see langword="null"/> when the file cannot be trusted and is not refused.</returns>
     /// <exception cref="InvalidOperationException">The build time cannot be told, or the file changed since the build in
     /// a way no rewrite of this run explains.</exception>
-    private static async Task<InlineRewriteJournal> CurrentJournalAsync(
-        string fullPath, string text, string journalPath, InlineSnapshotSite site, DateTime? buildTimeUtc, CancellationToken cancellationToken)
+    private static async Task<InlineRewriteJournal?> CurrentJournalAsync(
+        string fullPath, string text, string journalPath, InlineSnapshotSite site, DateTime? buildTimeUtc, bool refuse, CancellationToken cancellationToken)
     {
-        var buildTime = buildTimeUtc
-            ?? throw new InvalidOperationException(Format("Accept mode cannot rewrite the inline snapshot at {0}: it cannot tell when the tests were built (no entry assembly next to the test binary), so it cannot tell whether the source file changed since the build.", Where(site)));
-        var hash = InlineRewriteJournal.Hash(text);
-        var journal = await InlineRewriteJournal.ReadAsync(journalPath, cancellationToken).ConfigureAwait(false);
-        if (journal is not null && journal.StartedUtc > buildTime && string.Equals(journal.TextHash, hash, StringComparison.Ordinal))
-            return journal;
-        if (File.GetLastWriteTimeUtc(fullPath) <= buildTime)
-            return new InlineRewriteJournal(DateTime.UtcNow, hash);
+        string problem;
+        if (buildTimeUtc is { } buildTime)
+        {
+            var hash = InlineRewriteJournal.Hash(text);
+            var journal = await InlineRewriteJournal.ReadAsync(journalPath, cancellationToken).ConfigureAwait(false);
+            if (journal is not null && journal.StartedUtc > buildTime && string.Equals(journal.TextHash, hash, StringComparison.Ordinal))
+                return journal;
+            if (File.GetLastWriteTimeUtc(fullPath) <= buildTime)
+                return new InlineRewriteJournal(DateTime.UtcNow, hash);
 
-        throw new InvalidOperationException(Format("Accept mode cannot rewrite the inline snapshot at {0}: the source file changed since the build, other than by accept mode in this run, so the recorded line cannot be trusted. Rebuild and run with SNAPSHOT_ACCEPT=1 again.", Where(site)));
+            problem = "Accept mode cannot rewrite the inline snapshot at {0}: the source file changed since the build, other than by accept mode in this run, so the recorded line cannot be trusted. Rebuild and run with SNAPSHOT_ACCEPT=1 again.";
+        }
+        else
+        {
+            problem = "Accept mode cannot rewrite the inline snapshot at {0}: it cannot tell when the tests were built (no entry assembly next to the test binary), so it cannot tell whether the source file changed since the build.";
+        }
+
+        return refuse ? throw new InvalidOperationException(Format(problem, Where(site))) : null;
     }
 
     /// <summary>Finds the call on its recorded line, moved by the journal's rewrites above it (and, on the same line,

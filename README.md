@@ -890,9 +890,9 @@ How the comparison works:
   string. The argument can be positional or named (`expected:`). A constant or any other expression compares like a
   literal, but accept mode cannot rewrite it (see below).
 - A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
-  file is never read or written. In accept mode a matching value is checked against the source file too: the call
-  must still hold it, and a call reached with two different values in one run is refused even when one of them
-  matches.
+  file is never read or written. In accept mode a matching value is checked against the source file too, when the file
+  has not changed since the build other than by accept mode in this run: the call must still hold it. A call reached
+  with two different values in one run is refused even when one of them matches.
 
 How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the method name
 (`[CallerLineNumber]`), the calling member (`[CallerMemberName]`) and the source text of the argument
