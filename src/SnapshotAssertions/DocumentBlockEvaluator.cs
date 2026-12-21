@@ -141,7 +141,6 @@ public static class DocumentBlockEvaluator
         string[] block, string fullPath, Markers markers, CancellationToken cancellationToken)
         => ExclusiveFileGate.RunAsync(
             fullPath,
-            LockPrefix,
             () => CompareAsync(block, fullPath, markers, write: true, cancellationToken),
             cancellationToken);
 
@@ -284,11 +283,11 @@ public static class DocumentBlockEvaluator
         }
     }
 
-    /// <summary>Returns the path of a document's lock file (<see cref="ExclusiveFileGate.LockFilePath"/> with the
-    /// <c>document-</c> prefix).</summary>
+    /// <summary>Returns the path of a document's lock file (<see cref="ExclusiveFileGate.LockFilePath"/>, which the
+    /// inline-snapshot writer shares).</summary>
     /// <param name="fullPath">The full path of the document.</param>
     /// <returns>The lock file's path.</returns>
-    internal static string LockFilePath(string fullPath) => ExclusiveFileGate.LockFilePath(fullPath, LockPrefix);
+    internal static string LockFilePath(string fullPath) => ExclusiveFileGate.LockFilePath(fullPath);
 
     /// <summary>Throws when a marker holds a line break.</summary>
     /// <param name="marker">The marker.</param>
@@ -341,9 +340,6 @@ public static class DocumentBlockEvaluator
 
         return false;
     }
-
-    /// <summary>The prefix of a document's lock file name.</summary>
-    private const string LockPrefix = "document-";
 
     /// <summary>The marker lines of a block.</summary>
     /// <param name="Begin">The line that opens the block.</param>

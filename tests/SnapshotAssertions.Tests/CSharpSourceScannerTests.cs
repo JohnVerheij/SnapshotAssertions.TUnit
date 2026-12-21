@@ -219,4 +219,30 @@ internal sealed class CSharpSourceScannerTests
 
         throw new InvalidOperationException("The repository root was not found above " + AppContext.BaseDirectory);
     }
+
+    /// <summary>A <c>#line</c> directive with a line number or a span renumbers lines; <c>#line default</c>, <c>#line
+    /// hidden</c>, a bare <c>#line</c> and other directives do not, and the scan reports only directives outside
+    /// literals and comments.</summary>
+    /// <param name="directive">The preprocessor line.</param>
+    /// <param name="renumbers">Whether it renumbers lines.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("#line 5", true)]
+    [Arguments("# \t line\t(1, 1) - (1, 9) \"a.cs\"", true)]
+    [Arguments("#line default", false)]
+    [Arguments("#line hidden", false)]
+    [Arguments("#line", false)]
+    [Arguments("#lines 5", false)]
+    [Arguments("#pragma warning disable CS0168", false)]
+    public async Task RenumbersLines(string directive, bool renumbers, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        CSharpSourceScanner.TryScan("class C\n{\n" + directive + "\n}\n", out _, out _, out var asDirective);
+        CSharpSourceScanner.TryScan("class C\n{\n    string s = \"\"\"\n    " + directive + "\n    \"\"\"; /*\n" + directive + "\n*/\n}\n", out _, out _, out var inLiteralOrComment);
+
+        await Assert.That(CSharpSourceScanner.RenumbersLines(directive)).IsEqualTo(renumbers);
+        await Assert.That(asDirective).IsEqualTo(renumbers);
+        await Assert.That(inLiteralOrComment).IsFalse();
+    }
 }

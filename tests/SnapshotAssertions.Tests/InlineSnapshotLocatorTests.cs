@@ -16,7 +16,8 @@ namespace SnapshotAssertions.Tests;
 [Timeout(10_000)]
 internal sealed class InlineSnapshotLocatorTests
 {
-    /// <summary>The first argument of a call is classified, and its text found.</summary>
+    /// <summary>The first argument of a call is classified, and its text found; a method or parameter name written with
+    /// the escaping <c>@</c> is the same name, <c>@null</c> is not the keyword.</summary>
     /// <param name="call">The call's source text.</param>
     /// <param name="kind">The argument's kind.</param>
     /// <param name="argument">The argument's text, or <see langword="null"/> for none.</param>
@@ -28,6 +29,9 @@ internal sealed class InlineSnapshotLocatorTests
     [Arguments("M(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
     [Arguments("M( @\"a\" , x)", InlineArgumentKind.Literal, "@\"a\"")]
     [Arguments("M(expected: \"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("@M(\"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("M(@expected: \"a\")", InlineArgumentKind.Literal, "\"a\"")]
+    [Arguments("M(@null)", InlineArgumentKind.Other, "@null")]
     [Arguments("M(\n    \"\"\"\n    a\n    \"\"\")", InlineArgumentKind.Literal, "\"\"\"\n    a\n    \"\"\"")]
     [Arguments("M(Text)", InlineArgumentKind.Other, "Text")]
     [Arguments("M(\"a\" + \"b\")", InlineArgumentKind.Other, "\"a\" + \"b\"")]
@@ -83,7 +87,8 @@ internal sealed class InlineSnapshotLocatorTests
     }
 
     /// <summary>The bodies of methods and local functions with a name are found, block or expression bodied, generic
-    /// or with constraints; a call of the name, an object creation and a name without a body are not.</summary>
+    /// or with constraints, or with the name written as <c>@T</c>; a call of the name, an object creation and a name
+    /// without a body are not.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task FindMemberBodies_FindsDeclarations(CancellationToken ct)
@@ -98,6 +103,7 @@ internal sealed class InlineSnapshotLocatorTests
                 string T(long l) => F(() => { var q = "e"; return q; }).G();
                 void Other() { T(); var c = new T(1) { }; if (T(2)) { E(); } }
                 abstract void T(string s);
+                void @T(char c) { H(); }
             }
             """;
         var tokens = Scan(text);
@@ -105,7 +111,7 @@ internal sealed class InlineSnapshotLocatorTests
         var bodies = InlineSnapshotLocator.FindMemberBodies(text, tokens, "T");
 
         var bodyTexts = bodies.Select(b => text[tokens[b.First].Start..tokens[b.Last].End]).ToList();
-        await Assert.That(bodyTexts).IsEquivalentTo(["{ A(); }", "=> B(x);", "{ D(); }", "=> F(() => { var q = \"e\"; return q; }).G();"]);
+        await Assert.That(bodyTexts).IsEquivalentTo(["{ A(); }", "=> B(x);", "{ D(); }", "=> F(() => { var q = \"e\"; return q; }).G();", "{ H(); }"]);
     }
 
     /// <summary>A body that is not closed ends at the last token.</summary>
@@ -141,6 +147,7 @@ internal sealed class InlineSnapshotLocatorTests
     [Arguments("\"a\" + \"b\"", false)]
     [Arguments("Text", false)]
     [Arguments("default", false)]
+    [Arguments("@null", false)]
     [Arguments("\"a", false)]
     [Arguments("", false)]
     public async Task IsRewritable(string? expression, bool rewritable, CancellationToken ct)

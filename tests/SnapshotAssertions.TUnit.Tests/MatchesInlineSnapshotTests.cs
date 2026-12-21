@@ -131,7 +131,7 @@ internal sealed class MatchesInlineSnapshotTests
             .WithOptions(SnapshotOptions.Default));
         var site = assertion!.Site;
 
-        var text = await System.IO.File.ReadAllTextAsync(site.FilePath, ct);
+        var text = await System.IO.File.ReadAllTextAsync(SourcePathResolver.Resolve(site.FilePath, AppContext.BaseDirectory)!, ct);
         if (!CSharpSourceScanner.TryScan(text, out var tokens, out _))
             throw new InvalidOperationException("This test file cannot be scanned.");
         var calls = InlineSnapshotLocator.FindCalls(text, tokens, site.MethodName, 0, tokens.Count - 1).FindAll(call => call.Line == site.LineNumber);

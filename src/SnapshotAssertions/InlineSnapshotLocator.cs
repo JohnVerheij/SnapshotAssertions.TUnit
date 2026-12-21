@@ -71,7 +71,7 @@ internal static class InlineSnapshotLocator
     /// <returns>The index of the parenthesis, or <see langword="null"/> when the token is not such a name.</returns>
     private static int? ParameterListAfter(string text, IReadOnlyList<CSharpToken> tokens, int index, string name)
     {
-        if (!IsWord(text, tokens[index], name) || (index > 0 && IsWord(text, tokens[index - 1], "new")))
+        if (!IsWord(text, tokens[index], name) || (index > 0 && IsKeyword(text, tokens[index - 1], "new")))
             return null;
 
         var open = index + 1;
@@ -91,7 +91,7 @@ internal static class InlineSnapshotLocator
         if (!CSharpSourceScanner.TryScan(expression, out var tokens, out _) || tokens.Count is not 1)
             return false;
 
-        return tokens[0].Kind is CSharpTokenKind.StringLiteral || IsWord(expression, tokens[0], "null");
+        return tokens[0].Kind is CSharpTokenKind.StringLiteral || IsKeyword(expression, tokens[0], "null");
     }
 
     /// <summary>Returns a text with every line break (a carriage return and line feed, or a carriage return) as a line
@@ -135,7 +135,7 @@ internal static class InlineSnapshotLocator
     {
         if (token.Kind is CSharpTokenKind.StringLiteral)
             return InlineArgumentKind.Literal;
-        return IsWord(text, token, "null") ? InlineArgumentKind.Null : InlineArgumentKind.Other;
+        return IsKeyword(text, token, "null") ? InlineArgumentKind.Null : InlineArgumentKind.Other;
     }
 
     /// <summary>Returns the index of the last token of an argument: before the comma or closing parenthesis outside
@@ -210,7 +210,7 @@ internal static class InlineSnapshotLocator
     /// <returns>The index of the first token after the constraints, or <paramref name="index"/> when there are none.</returns>
     private static int SkipConstraints(string text, IReadOnlyList<CSharpToken> tokens, int index)
     {
-        if (index >= tokens.Count || !IsWord(text, tokens[index], "where"))
+        if (index >= tokens.Count || !IsKeyword(text, tokens[index], "where"))
             return index;
 
         var i = index;
@@ -259,11 +259,27 @@ internal static class InlineSnapshotLocator
     private static bool IsPunctuation(string text, CSharpToken token, char c)
         => token.Kind is CSharpTokenKind.Punctuation && text[token.Start] == c;
 
-    /// <summary>Returns whether a token is an identifier with a given text.</summary>
+    /// <summary>Returns whether a token is an identifier with a given name, written with or without the escaping
+    /// <c>@</c> (<c>@MatchesInlineSnapshot</c> calls the same method).</summary>
     /// <param name="text">The source.</param>
     /// <param name="token">The token.</param>
-    /// <param name="word">The text.</param>
+    /// <param name="word">The name.</param>
     /// <returns><see langword="true"/> on a match.</returns>
     private static bool IsWord(string text, CSharpToken token, string word)
-        => token.Kind is CSharpTokenKind.Identifier && text.AsSpan(token.Start, token.Length).SequenceEqual(word);
+    {
+        if (token.Kind is not CSharpTokenKind.Identifier)
+            return false;
+
+        var span = text.AsSpan(token.Start, token.Length);
+        return (span.Length > 0 && span[0] is '@' ? span[1..] : span).SequenceEqual(word);
+    }
+
+    /// <summary>Returns whether a token is a keyword: its text exactly, as <c>@null</c> is an identifier, not the
+    /// <see langword="null"/> keyword.</summary>
+    /// <param name="text">The source.</param>
+    /// <param name="token">The token.</param>
+    /// <param name="keyword">The keyword.</param>
+    /// <returns><see langword="true"/> on a match.</returns>
+    private static bool IsKeyword(string text, CSharpToken token, string keyword)
+        => token.Kind is CSharpTokenKind.Identifier && text.AsSpan(token.Start, token.Length).SequenceEqual(keyword);
 }

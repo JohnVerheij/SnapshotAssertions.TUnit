@@ -21,8 +21,8 @@ namespace SnapshotAssertions;
 /// </summary>
 internal static class InlineSnapshotRewriter
 {
-    /// <summary>The prefix of a source file's lock file name.</summary>
-    private const string LockPrefix = "source-";
+    /// <summary>The prefix of a source file's journal file name.</summary>
+    private const string JournalPrefix = "source-";
 
     /// <summary>The longest expression shown in a refusal.</summary>
     private const int ShownExpressionLength = 60;
@@ -31,7 +31,7 @@ internal static class InlineSnapshotRewriter
     private const string InvalidTextMessage = "The source file '{0}' is not valid {1} text, so accept mode cannot rewrite its inline snapshot. A source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.";
 
     /// <summary>The refusal for a file no PDB records.</summary>
-    private const string NoChecksumMessage = "Accept mode cannot rewrite the inline snapshot at {0}: no PDB in the test assembly's folder records a checksum for the source file (DebugType none, a Windows PDB, a native or single-file test host, or a PDB that could not be read), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs a portable PDB (DebugType portable or embedded, the default).";
+    private const string NoChecksumMessage = "Accept mode cannot rewrite the inline snapshot at {0}: the test assembly has no portable PDB, or no PDB in its folder records a checksum for the source file (DebugType none, a Windows PDB, a native or single-file test host, or a PDB that could not be read), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs a portable PDB (DebugType portable or embedded, the default).";
 
     /// <summary>The refusals for a file the PDBs record without a usable checksum.</summary>
     private static readonly Dictionary<RecordedChecksumState, string> UnusableChecksumMessages = new()
@@ -81,7 +81,7 @@ internal static class InlineSnapshotRewriter
             return Task.FromResult(Remember(site, value, InlineSnapshotResult.Matched(site)));
 
         return ExclusiveFileGate.RunAsync(
-            fullPath, LockPrefix, () => RewriteAsync(site, value, options, matched, fullPath, cancellationToken), cancellationToken);
+            fullPath, () => RewriteAsync(site, value, options, matched, fullPath, cancellationToken), cancellationToken);
     }
 
     /// <summary>Returns the result for a call this process reached before with an equal value; refuses a second
@@ -96,7 +96,9 @@ internal static class InlineSnapshotRewriter
     {
         if (!ReachedValues.TryGetValue(Key(site), out var earlier))
             return null;
-        if (!SnapshotComparer.AreEqual(value, earlier, options))
+        // The same value, normalized as the options say; not AreEqual, under which a Forbidden trailing newline makes
+        // a value unequal to itself.
+        if (!string.Equals(SnapshotComparer.Normalize(value, options), SnapshotComparer.Normalize(earlier, options), StringComparison.Ordinal))
             throw new InvalidOperationException(Format("The inline snapshot at {0} was reached with two different values in this test process (a test with several [Arguments] rows, a loop, or a helper shared by tests). An inline snapshot holds one value: give each value its own call, or use MatchesSnapshot(), which names a baseline per row.", Where(site)));
 
         return matched ? InlineSnapshotResult.Matched(site) : InlineSnapshotResult.Accepted(site);
@@ -300,8 +302,8 @@ internal static class InlineSnapshotRewriter
     /// <returns>The journal's path.</returns>
     private static string JournalPath(string fullPath)
         => Path.Combine(
-            Path.GetDirectoryName(ExclusiveFileGate.LockFilePath(fullPath, LockPrefix))!,
-            LockPrefix + CompiledSourceChecksums.Of(MemoryMarshal.AsBytes(fullPath.AsSpan()))[..32] + ".journal");
+            ExclusiveFileGate.LockFolder(),
+            JournalPrefix + CompiledSourceChecksums.Of(MemoryMarshal.AsBytes(fullPath.AsSpan()))[..32] + ".journal");
 
     /// <summary>
     /// Finds the call: in the compiled text, the one call of the method on its recorded line, in the calling member, with
@@ -314,10 +316,14 @@ internal static class InlineSnapshotRewriter
     /// <returns>The call, holding the recorded expected expression or the value, or the problem.</returns>
     private static Located Locate(TrustedState state, string fullPath, InlineSnapshotSite site, string value)
     {
-        var compiledCalls = CallsOf(state.CompiledText, site, out var compiledTokens);
-        var calls = CallsOf(state.Document.Text, site, out _);
+        var compiledCalls = CallsOf(state.CompiledText, site, out var compiledTokens, out var renumbersLines);
+        var calls = CallsOf(state.Document.Text, site, out _, out _);
         if (compiledCalls is null || calls is null)
             return Located.Refused(Format("Accept mode cannot read the C# source of '{0}': {1}. Rewrite the expected value by hand.", MessageText.EscapeLineBreaks(fullPath), ScanProblem(state.CompiledText, state.Document.Text)));
+
+        var hidden = HiddenCallProblem(state.CompiledText, compiledTokens!, renumbersLines, site);
+        if (hidden is not null)
+            return Located.Refused(hidden);
 
         var expected = site.ExpectedExpression is null ? null : InlineSnapshotLocator.WithLineFeeds(site.ExpectedExpression);
         var places = Places(state.CompiledText, compiledTokens!, compiledCalls, site, expected);
@@ -375,14 +381,63 @@ internal static class InlineSnapshotRewriter
         return new Located(Finding.None, call, message, ThirdValue: true);
     }
 
+    /// <summary>
+    /// Returns why the recorded line cannot be trusted to tell the call apart, or <see langword="null"/>: a <c>#line</c>
+    /// directive that renumbers lines (the compiler records the renumbered line, the scanner counts the file's lines),
+    /// or the method's name inside an interpolated string on the recorded line (the scanner does not look into a hole, so
+    /// a call there would leave another call on the line as the only one).
+    /// </summary>
+    /// <param name="compiledText">The compiled text.</param>
+    /// <param name="tokens">Its tokens.</param>
+    /// <param name="renumbersLines">Whether the compiled text has a <c>#line</c> directive that renumbers its lines.</param>
+    /// <param name="site">The call's site.</param>
+    /// <returns>The problem, or <see langword="null"/>.</returns>
+    private static string? HiddenCallProblem(string compiledText, IReadOnlyList<CSharpToken> tokens, bool renumbersLines, InlineSnapshotSite site)
+    {
+        if (renumbersLines)
+            return Format("Accept mode cannot rewrite the call to {0} at {1}: the file has a #line directive that renumbers its lines, so the line the compiler recorded is not a line of the file. Write the expected value by hand.", site.MethodName, Where(site));
+
+        foreach (var token in tokens)
+        {
+            if (token.Kind is not CSharpTokenKind.InterpolatedString || token.Line > site.LineNumber)
+                continue;
+
+            if (NameOnLine(compiledText.AsSpan(token.Start, token.Length), token.Line, site))
+                return Format("Accept mode cannot rewrite the call to {0} at {1}: an interpolated string on that line holds {0}, and accept mode does not look into an interpolation hole, so it cannot tell a call there from the others. Move the call out of the interpolated string, or write the expected value by hand.", site.MethodName, Where(site));
+        }
+
+        return null;
+    }
+
+    /// <summary>Returns whether the method's name is in an interpolated string on the recorded line: the line of each
+    /// occurrence, counting the line breaks before it as the scanner does.</summary>
+    /// <param name="text">The interpolated string.</param>
+    /// <param name="line">The line it starts on.</param>
+    /// <param name="site">The call's site.</param>
+    /// <returns><see langword="true"/> when an occurrence is on the recorded line.</returns>
+    private static bool NameOnLine(ReadOnlySpan<char> text, int line, InlineSnapshotSite site)
+    {
+        var occurrenceLine = line;
+        for (var i = 0; i < text.Length && occurrenceLine <= site.LineNumber; i++)
+        {
+            if (occurrenceLine == site.LineNumber && text[i..].StartsWith(site.MethodName, StringComparison.Ordinal))
+                return true;
+            if (CSharpSourceScanner.EndsLine(text, i))
+                occurrenceLine++;
+        }
+
+        return false;
+    }
+
     /// <summary>Returns the calls of the site's method in a text, in source order.</summary>
     /// <param name="text">The text.</param>
     /// <param name="site">The call's site.</param>
     /// <param name="tokens">The text's tokens, or <see langword="null"/> when it cannot be read.</param>
+    /// <param name="renumbersLines">Whether the text has a <c>#line</c> directive that renumbers its lines.</param>
     /// <returns>The calls, or <see langword="null"/> when the text cannot be read.</returns>
-    private static List<InlineCall>? CallsOf(string text, InlineSnapshotSite site, out IReadOnlyList<CSharpToken>? tokens)
+    private static List<InlineCall>? CallsOf(string text, InlineSnapshotSite site, out IReadOnlyList<CSharpToken>? tokens, out bool renumbersLines)
     {
-        if (!CSharpSourceScanner.TryScan(text, out var scanned, out _))
+        if (!CSharpSourceScanner.TryScan(text, out var scanned, out _, out renumbersLines))
         {
             tokens = null;
             return null;

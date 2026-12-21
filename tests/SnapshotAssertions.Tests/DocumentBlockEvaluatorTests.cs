@@ -528,6 +528,75 @@ internal sealed class DocumentBlockEvaluatorTests
             .IsEqualTo("SnapshotAssertions-" + ExclusiveFileGate.UserName());
     }
 
+    /// <summary>With Unix file modes the lock folder, which holds copies of source files, is private: a new one is
+    /// created for its user only, and one that others can read or enter is made so.</summary>
+    [Test]
+    public async Task LockFolder_IsPrivate(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("The temporary folder is per user on Windows.");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var created = Path.Combine(CreateTempDirectory(), "locks");
+        var shared = CreateTempDirectory();
+        File.SetUnixFileMode(shared, OpenFolder);
+
+        ExclusiveFileGate.EnsureLockFolder(created);
+        ExclusiveFileGate.EnsureLockFolder(shared);
+
+        await Assert.That(File.GetUnixFileMode(created)).IsEqualTo(PrivateFolder);
+        await Assert.That(File.GetUnixFileMode(shared)).IsEqualTo(PrivateFolder);
+    }
+
+    /// <summary>A lock folder that is a link is refused: the copies of source files would go where it points.</summary>
+    [Test]
+    public async Task LockFolder_LinkRefused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("The temporary folder is per user on Windows.");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var link = Path.Combine(CreateTempDirectory(), "locks");
+        Directory.CreateSymbolicLink(link, CreateTempDirectory());
+
+        var exception = await Assert.That(() => ExclusiveFileGate.EnsureLockFolder(link)).Throws<IOException>();
+
+        await Assert.That(exception!.Message).Contains("is a link");
+    }
+
+    /// <summary>A lock folder that others can read and that cannot be made private, as it belongs to another user, is
+    /// refused.</summary>
+    [Test]
+    public async Task LockFolder_OfAnotherUser_Refused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("The temporary folder is per user on Windows.");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var shared = CreateTempDirectory();
+        File.SetUnixFileMode(shared, OpenFolder);
+
+        var exception = await Assert.That(() =>
+            {
+                // The guard again: the platform analyzer does not carry the one above into a lambda.
+                if (!OperatingSystem.IsWindows())
+                    ExclusiveFileGate.EnsurePrivateFolder(shared, static (_, _) => throw new UnauthorizedAccessException("Not the owner."));
+            }).Throws<IOException>();
+
+        await Assert.That(exception!.Message).Contains("cannot be made private, as it belongs to another user");
+        await Assert.That(exception.InnerException).IsTypeOf<UnauthorizedAccessException>();
+        await Assert.That(File.GetUnixFileMode(shared)).IsEqualTo(OpenFolder);
+    }
+
     /// <summary>A replacement that keeps failing (the target is a folder, on every platform) throws after the bounded
     /// retries, and the temporary file is removed, so the document's folder holds nothing new.</summary>
     [Test]
@@ -766,6 +835,12 @@ internal sealed class DocumentBlockEvaluatorTests
         await File.WriteAllBytesAsync(path, bytes, cancellationToken);
         return path;
     }
+
+    /// <summary>A folder its user may read, write and enter, and no one else.</summary>
+    private const UnixFileMode PrivateFolder = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    /// <summary>A folder others may read and enter too.</summary>
+    private const UnixFileMode OpenFolder = PrivateFolder | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
 
     private static string CreateTempDirectory()
     {

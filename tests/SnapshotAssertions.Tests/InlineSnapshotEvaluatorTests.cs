@@ -439,6 +439,23 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"new\")");
     }
 
+    /// <summary>Under a Forbidden trailing newline, a call reached twice with the same value that ends with a newline is
+    /// still one value: the second evaluation passes instead of reporting two values.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_SameCallTwice_ForbiddenTrailingNewline(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"old\");"), ct);
+        var options = SnapshotOptions.Default with { TrailingNewline = SnapshotTrailingNewline.Forbidden };
+
+        await AcceptAsync("new\n", path, 5, "\"old\"", ct, options: options);
+        var again = await AcceptAsync("new\n", path, 5, "\"old\"", ct, options: options);
+        var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct, options: options)).Throws<InvalidOperationException>();
+
+        await Assert.That(again.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(exception!.Message).Contains("was reached with two different values in this test process");
+    }
+
     /// <summary>Two evaluations of one call with one value that wait for the file at the same time: the first writes, the
     /// second finds the call reached with that value and passes without a write.</summary>
     /// <param name="ct">The test's token.</param>
@@ -447,7 +464,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     {
         var path = await SourceAsync(Method_("Assert.That(x).M();"), ct);
         using var hold = new SemaphoreSlim(0);
-        var holder = ExclusiveFileGate.RunAsync(Path.GetFullPath(path), "source-", async () => { await hold.WaitAsync(ct); return 0; }, ct);
+        var holder = ExclusiveFileGate.RunAsync(Path.GetFullPath(path), async () => { await hold.WaitAsync(ct); return 0; }, ct);
 
         var first = AcceptAsync("v", path, 5, null, ct);
         var second = AcceptAsync("v", path, 5, null, ct);
@@ -457,6 +474,29 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         await Assert.That(results.All(r => r.Outcome is SnapshotMatchOutcome.Accepted)).IsTrue();
         await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(x).M(\"v\");"));
+    }
+
+    /// <summary>The inline writer takes the lock file of the document-block writer, so a process that holds it to write a
+    /// document block into the same file holds back an inline rewrite until it lets go, and neither write is lost.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_WaitsForTheDocumentBlockLock(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"old\");"), ct);
+        var lockPath = DocumentBlockEvaluator.LockFilePath(Path.GetFullPath(path));
+        Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+        Task<InlineSnapshotResult> accept;
+        using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            accept = AcceptAsync("new", path, 5, "\"old\"", ct);
+            await Task.Delay(300, ct);
+
+            await Assert.That(accept.IsCompleted).IsFalse();
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"old\")");
+        }
+
+        await Assert.That((await accept).Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"new\")");
     }
 
     /// <summary>Fifty calls in one file accepted at the same time are each rewritten once, at the right place.</summary>
@@ -625,7 +665,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("a", path, 5, null, ct)).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("no PDB in the test assembly's folder records a checksum for the source file");
+        await Assert.That(exception!.Message).Contains("the test assembly has no portable PDB, or no PDB in its folder records a checksum for the source file");
     }
 
     /// <summary>A matching value is not checked where it cannot be: a file that is not the compiled text, one without a
@@ -749,6 +789,84 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value");
     }
 
+    /// <summary>A call in an interpolation hole, which the scanner does not look into, is not left out: the method's name
+    /// inside an interpolated string on the recorded line refuses, also in a hole that goes on to that line, and the file
+    /// stays as it was.</summary>
+    /// <param name="statements">The statements, from line 5.</param>
+    /// <param name="line">The recorded line.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("var s = $\"{Check(Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
+    [Arguments("var s = $\"{Check(\n            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"{Check(\r\n            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"{Check(\r            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"{Check(\u2028            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    public async Task Accept_CallInAnInterpolationHole_Refused(string statements, int line, CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_(statements), ct);
+        var before = await File.ReadAllTextAsync(path, ct);
+
+        var exception = await Assert.That(async () => await AcceptAsync("b", path, line, "\"a\"", ct)).Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("an interpolated string on that line holds M, and accept mode does not look into an interpolation hole");
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(before);
+    }
+
+    /// <summary>The method's name in an interpolated string on another line does not stand in the way, also in a string
+    /// that goes on to the recorded line: the call on the recorded line is rewritten.</summary>
+    /// <param name="statements">The statements, from line 5.</param>
+    /// <param name="line">The recorded line.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("var s = $\"{Check(Assert.That(x).M(\"a\"))}\";\n        Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"\"\"\n        {Check(Assert.That(x).M(\"a\"))}\n        \"\"\"; Assert.That(y).M(\"a\");", 7)]
+    public async Task Accept_InterpolationHoleOnAnotherLine_Rewrites(string statements, int line, CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_(statements), ct);
+
+        var result = await AcceptAsync("b", path, line, "\"a\"", ct);
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Assert.That(y).M(\"b\");");
+    }
+
+    /// <summary>A <c>#line</c> directive with a number or a span renumbers the lines the compiler records, so accept mode
+    /// refuses in such a file; <c>#line default</c> and <c>#line hidden</c> renumber nothing.</summary>
+    /// <param name="directive">The directive.</param>
+    /// <param name="refused">Whether accept mode refuses.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("#line 5", true)]
+    [Arguments("  #  line (1, 1) - (1, 30) \"Other.cs\"", true)]
+    [Arguments("#line default", false)]
+    [Arguments("#line hidden", false)]
+    public async Task Accept_LineDirective(string directive, bool refused, CancellationToken ct)
+    {
+        var path = await SourceAsync(directive + "\n" + Method_("Assert.That(x).M(\"a\");"), ct);
+
+        if (refused)
+        {
+            var exception = await Assert.That(async () => await AcceptAsync("b", path, 6, "\"a\"", ct)).Throws<InvalidOperationException>();
+            await Assert.That(exception!.Message).Contains("the file has a #line directive that renumbers its lines");
+        }
+        else
+        {
+            await Assert.That((await AcceptAsync("b", path, 6, "\"a\"", ct)).Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        }
+    }
+
+    /// <summary>A <c>#line</c> line inside a string literal or a comment is not a directive (an inline snapshot of
+    /// generated code holds such lines): accept mode rewrites.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_LineDirectiveInALiteralOrComment_Rewrites(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("var g = \"\"\"\n        #line 1 \"x.razor\"\n        \"\"\";\n        /*\n        #line 2\n        */\n        Assert.That(x).M(\"a\");"), ct);
+
+        await Assert.That((await AcceptAsync("b", path, 11, "\"a\"", ct)).Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Assert.That(x).M(\"b\");");
+    }
+
     /// <summary>Two identical calls on a line in a property, whose member has no body to tell them apart by, are
     /// refused as calls that cannot be told apart.</summary>
     /// <param name="ct">The test's token.</param>
@@ -794,17 +912,76 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Assert.That(y).M(\"r\");");
     }
 
-    /// <summary>The checksums of this test assembly's own PDB include this file, with the SHA-256 of its bytes.</summary>
+    /// <summary>The checksums of this test assembly's own PDB include this file under the path the compiler recorded
+    /// (mapped to <c>/_/</c> in a CI build), with the SHA-256 of its bytes on disk.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task CompiledSourceChecksums_ReadTheTestAssemblyPdb(CancellationToken ct)
     {
         var thisFile = ThisFile();
+        var onDisk = SourcePathResolver.Resolve(thisFile, AppContext.BaseDirectory)!;
         var checksums = await CompiledSourceChecksums.LoadAsync(AppContext.BaseDirectory);
 
-        await Assert.That(checksums[thisFile]).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(thisFile, ct))));
+        await Assert.That(checksums[thisFile]).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(onDisk, ct))));
         await Assert.That(await CompiledSourceChecksums.FindAsync(thisFile, ct)).IsEqualTo(checksums[thisFile]);
         await Assert.That(await CompiledSourceChecksums.FindAsync("/no/such/File.cs", ct)).IsNull();
+    }
+
+    /// <summary>The running test assembly vouches for the files it compiled: read with it, the checksums hold this file
+    /// from its own PDB.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_TestAssemblyVouches(CancellationToken ct)
+    {
+        var thisFile = ThisFile();
+        var onDisk = SourcePathResolver.Resolve(thisFile, AppContext.BaseDirectory)!;
+
+        var checksums = await CompiledSourceChecksums.LoadAsync(AppContext.BaseDirectory, typeof(InlineSnapshotEvaluatorTests).Assembly.Location);
+
+        await Assert.That(checksums[thisFile]).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(onDisk, ct))));
+    }
+
+    /// <summary>A test assembly with a PDB file vouches for the files of that PDB; the running test assembly is the entry
+    /// assembly, by its name in the test binary's folder, and a process without one has none.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_TestAssemblyWithAPdbFile(CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
+        var library = typeof(InlineSnapshotEvaluator).Assembly.Location;
+        File.Copy(library, Path.Combine(folder, "Own.dll"));
+        File.Copy(Path.ChangeExtension(library, ".pdb"), Path.Combine(folder, "Own.pdb"));
+
+        var checksums = await CompiledSourceChecksums.LoadAsync(folder, Path.Combine(folder, "Own.dll"));
+
+        await Assert.That(checksums.Keys.Any(path => path.EndsWith("InlineSnapshotEvaluator.cs", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(CompiledSourceChecksums.TestAssemblyFile(typeof(InlineSnapshotEvaluatorTests).Assembly))
+            .IsEqualTo(Path.Combine(AppContext.BaseDirectory, "SnapshotAssertions.Tests.dll"));
+        await Assert.That(CompiledSourceChecksums.TestAssemblyFile(null)).IsNull();
+    }
+
+    /// <summary>A test assembly without a readable portable PDB vouches for nothing, so another PDB in its folder that
+    /// records the same file does not stand in for it; without a test assembly the folder alone is read.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_TestAssemblyWithoutPdb_VouchesForNothing(CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
+        var testAssembly = Path.Combine(folder, "NoPdb.dll");
+        File.Copy(typeof(InlineSnapshotEvaluator).Assembly.Location, testAssembly);
+        // A neighbor that records this file: this assembly's PDB, a file or embedded, as the build wrote it.
+        var neighbor = typeof(InlineSnapshotEvaluatorTests).Assembly.Location;
+        var neighborPdb = Path.ChangeExtension(neighbor, ".pdb");
+        if (File.Exists(neighborPdb))
+            File.Copy(neighborPdb, Path.Combine(folder, "Neighbor.pdb"));
+        else
+            File.Copy(neighbor, Path.Combine(folder, "Neighbor.dll"));
+
+        var vouched = await CompiledSourceChecksums.LoadAsync(folder, testAssembly);
+        var folderOnly = await CompiledSourceChecksums.LoadAsync(folder, testAssembly: null);
+
+        await Assert.That(vouched).IsEmpty();
+        await Assert.That(folderOnly).ContainsKey(ThisFile());
     }
 
     /// <summary>Files that are not portable PDBs or assemblies are skipped; an assembly without a PDB file is read for an
@@ -1215,7 +1392,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     /// <returns>The copy's path.</returns>
     private static string JournalBase(string path)
     {
-        var lockFolder = Path.GetDirectoryName(ExclusiveFileGate.LockFilePath(Path.GetFullPath(path), "source-"))!;
+        var lockFolder = ExclusiveFileGate.LockFolder();
         var name = "source-" + CompiledSourceChecksums.Of(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Path.GetFullPath(path).AsSpan()))[..32] + ".journal";
         return InlineRewriteJournal.BasePath(Path.Combine(lockFolder, name));
     }

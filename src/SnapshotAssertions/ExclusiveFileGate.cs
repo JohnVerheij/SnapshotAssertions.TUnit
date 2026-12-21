@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO;
 using System.Runtime.ExceptionServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -21,6 +23,14 @@ internal static class ExclusiveFileGate
     /// finish its own comparison and write of the file.</summary>
     private const int LockAttempts = 1500;
 
+    /// <summary>The prefix of a lock file's name. One lock file per file for every writer, so that a document block and
+    /// an inline snapshot written into one file by two processes wait for each other; the prefix is the one document
+    /// blocks used before inline snapshots, so a process with an earlier version of the package still waits too.</summary>
+    private const string LockPrefix = "document-";
+
+    /// <summary>The mode of the lock folder: its user may read, write and enter it, no one else.</summary>
+    private const UnixFileMode UserOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
     /// <summary>One gate per file (full path, case-insensitive), so that runs on a file within a process wait here
     /// rather than on its lock file.</summary>
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
@@ -32,21 +42,21 @@ internal static class ExclusiveFileGate
     /// </summary>
     /// <typeparam name="T">The result type.</typeparam>
     /// <param name="fullPath">The full path of the file.</param>
-    /// <param name="lockPrefix">The prefix of the lock file's name, which keeps the lock files of the writers apart.</param>
     /// <param name="action">The read-compare-write.</param>
     /// <param name="cancellationToken">A token to cancel the wait.</param>
     /// <returns>The result of <paramref name="action"/>.</returns>
-    /// <exception cref="IOException">Another process held the lock file for the whole wait.</exception>
+    /// <exception cref="IOException">Another process held the lock file for the whole wait, or the lock folder is a link
+    /// or cannot be made private.</exception>
     /// <exception cref="UnauthorizedAccessException">The lock file cannot be opened.</exception>
-    internal static async Task<T> RunAsync<T>(string fullPath, string lockPrefix, Func<Task<T>> action, CancellationToken cancellationToken)
+    internal static async Task<T> RunAsync<T>(string fullPath, Func<Task<T>> action, CancellationToken cancellationToken)
     {
         var gate = Gates.GetOrAdd(fullPath, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         SafeFileHandle? lockHandle = null;
         try
         {
-            var lockPath = LockFilePath(fullPath, lockPrefix);
-            Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+            var lockPath = LockFilePath(fullPath);
+            EnsureLockFolder(Path.GetDirectoryName(lockPath)!);
             ExceptionDispatchInfo? denied = null;
             await SnapshotEvaluator.RetryTransientAsync(
                 () =>
@@ -76,17 +86,60 @@ internal static class ExclusiveFileGate
     }
 
     /// <summary>
-    /// Returns the path of a file's lock file: in the folder <c>SnapshotAssertions-&lt;user&gt;</c> of the temporary
-    /// folder (one per user, as the temporary folder can be shared between users), named after the prefix and a hash of
-    /// the file's full path in upper case, so that the spellings of one path on a case-insensitive file system share it.
+    /// Returns the path of a file's lock file: in the <see cref="LockFolder"/>, named after the prefix and a hash of the
+    /// file's full path in upper case, so that the spellings of one path on a case-insensitive file system share it.
     /// </summary>
     /// <param name="fullPath">The full path of the file.</param>
-    /// <param name="lockPrefix">The prefix of the lock file's name.</param>
     /// <returns>The lock file's path.</returns>
-    internal static string LockFilePath(string fullPath, string lockPrefix)
+    internal static string LockFilePath(string fullPath)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant()));
-        return Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + UserName(), lockPrefix + Convert.ToHexString(hash, 0, 16) + ".lock");
+        return Path.Combine(LockFolder(), LockPrefix + Convert.ToHexString(hash, 0, 16) + ".lock");
+    }
+
+    /// <summary>Returns the folder of the lock files and the inline-snapshot journals: <c>SnapshotAssertions-&lt;user&gt;</c>
+    /// in the temporary folder, one per user, as the temporary folder can be shared between users.</summary>
+    /// <returns>The folder's path.</returns>
+    internal static string LockFolder() => Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + UserName());
+
+    /// <summary>
+    /// Creates the lock folder, or checks the one that is there. On a system with Unix file modes the temporary folder
+    /// is shared between users, and the lock folder holds copies of source files (the inline-snapshot journals), so only
+    /// its user may read or enter it: a new folder is created so, and a folder that other users can read or enter is
+    /// made so. The files in it need no mode of their own, as no other user can reach them. A folder that is a link, or
+    /// that cannot be made private because it belongs to another user, is refused.
+    /// </summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <exception cref="IOException">The folder is a link, or cannot be made private.</exception>
+    internal static void EnsureLockFolder(string folder)
+    {
+        if (OperatingSystem.IsWindows())
+            Directory.CreateDirectory(folder);
+        else
+            EnsurePrivateFolder(folder, File.SetUnixFileMode);
+    }
+
+    /// <summary>The checks of <see cref="EnsureLockFolder"/> on a system with Unix file modes.</summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <param name="setMode">Sets a folder's mode: <see cref="File.SetUnixFileMode(string, UnixFileMode)"/>, or a
+    /// stand-in in tests, which cannot make a folder of another user.</param>
+    /// <exception cref="IOException">The folder is a link, or cannot be made private.</exception>
+    [UnsupportedOSPlatform("windows")]
+    internal static void EnsurePrivateFolder(string folder, Action<string, UnixFileMode> setMode)
+    {
+        if (Directory.CreateDirectory(folder, UserOnly).LinkTarget is not null)
+            throw new IOException(string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' is a link. SnapshotAssertions keeps copies of source files there, so it uses only a folder of its own: remove the link.", MessageText.EscapeLineBreaks(folder)));
+        if ((File.GetUnixFileMode(folder) & ~UserOnly) is UnixFileMode.None)
+            return;
+
+        try
+        {
+            setMode(folder, UserOnly);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new IOException(string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' can be read or entered by other users and cannot be made private, as it belongs to another user. SnapshotAssertions keeps copies of source files there: remove the folder, or point TMPDIR to a folder of your own.", MessageText.EscapeLineBreaks(folder)), exception);
+        }
     }
 
     /// <summary>Returns the name of the user the lock folder is named after: the account name, else the <c>USER</c>

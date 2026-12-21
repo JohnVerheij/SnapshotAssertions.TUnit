@@ -608,7 +608,8 @@ letter, digit or underscore does not match right after one. With the names `Gen0
 
 Every match becomes the same token, without an index: counters repeat a value by chance, and an indexed token would put
 the number of distinct values into the baseline. Use `IndexedPattern` for values that must stay correlated. The token
-starts with `<`, which no number does, so a second run of the scrubber changes nothing and it composes with the other scrubbers in any order;
+starts with `<`, which no number does, so the scrubber never rewrites a token it wrote, and it composes with the other
+scrubbers in any order;
 when two scrubbers match the same number (`ts=1746619530000` for `UnixEpochMillis` too), the first in the chain wins. A
 `null` list, name or kind throws an `ArgumentNullException`; an empty list, a name that is empty or holds `=` or a line
 break, and a kind that is empty or holds `<`, `>` or a line break throw an `ArgumentException`.
@@ -912,9 +913,13 @@ write goes through a temporary file in the same folder that then replaces the so
 
 A test project with two target frameworks runs each test in two processes at once. Accepting evaluations of one source
 file run one at a time, within a test process and across test processes, through a lock file in a folder of the
-temporary folder named after the user (`SnapshotAssertions-<user>`), as for
-[document blocks](#generated-blocks-in-documents): an evaluation waits up to about 30 seconds while another process
-holds it, then throws an `IOException`, and it observes the test's cancellation token. A call that the other process
+temporary folder named after the user (`SnapshotAssertions-<user>`). It is the lock file of
+[document blocks](#generated-blocks-in-documents) too, so a document block and an inline snapshot in one file wait for
+each other: an evaluation waits up to about 30 seconds while another process holds it, then throws an `IOException`,
+and it observes the test's cancellation token. On Linux and macOS, where the temporary folder is shared between users,
+the folder is created for its user only (mode `700`), as it holds the copies of compiled source files; a folder that
+others can read is made so, and one that is a link, or that cannot be made private because it belongs to another user,
+is refused with an `IOException`. A call that the other process
 already rewrote with the same value is up to date: the assertion passes without a write.
 
 A build that maps source paths (`ContinuousIntegrationBuild=true`, or a `PathMap`) records them as, for example,
@@ -962,6 +967,10 @@ the file and what to do, when:
   `MatchesSnapshot()`, which names a baseline per row and can take a name per framework. When an earlier accepting run
   wrote it, rebuild and run again.
 - **Two calls on the line hold the same expected value:** put each call on its own line.
+- **The recorded line cannot tell the call apart:** the file has a `#line` directive that renumbers its lines (the
+  compiler records the renumbered line), or an interpolated string on the call's line holds `MatchesInlineSnapshot`
+  (accept mode does not look into an interpolation hole). Move the call out of the interpolated string, or write the
+  expected value by hand.
 - **One call is reached with two different values in one test process:** a test with several `[Arguments]` rows, a
   loop, or a helper shared by tests. An inline snapshot holds one value: give each value its own call, or use `MatchesSnapshot()`.
 - **The source file is not found:** a path that starts with `/_/` was not found under the folders above the test
@@ -980,15 +989,22 @@ these checks runs: a call reached with two different values simply fails for the
 - **C# only.** Accept mode rewrites `.cs` files. Raw literals need C# 11 or later; .NET 10 projects default to C# 14.
 - **A portable PDB with SHA-256 checksums.** Accept mode reads the compiled checksum of the source file from the PDBs in
   the test assembly's folder, as files or embedded in its assemblies: `DebugType` `portable` (the default) or
-  `embedded`, and the default `ChecksumAlgorithm` (SHA-256). Without one (`DebugType` `none`, a Windows PDB, SHA-1, or
+  `embedded`, and the default `ChecksumAlgorithm` (SHA-256). The test assembly's own PDB speaks for the files it
+  compiled, and no other PDB stands in for it; the PDBs of the libraries in its folder speak for theirs (an inline
+  snapshot in a shared helper library), when the test assembly has a portable PDB of its own. The test assembly is the process's entry assembly, as Microsoft.Testing.Platform
+  runs a test project as its own application; under a host whose entry assembly is another program (VSTest's
+  `testhost`), accept mode can find no PDB of it and refuse. Without one (`DebugType` `none`, a Windows PDB, SHA-1, or
   a native or single-file test host without a portable PDB) it refuses to rewrite, naming the reason; matching values
-  still pass. Two PDBs that record different checksums for a file (a stale PDB of an older build) are refused too.
+  still pass. Two library PDBs that record different checksums for a file (a stale PDB of an older build) are refused
+  too; for a file of the test assembly, its own PDB decides.
 - **No helper methods.** A method of your own that takes the expected text and passes it to `MatchesInlineSnapshot`
   compares, but accept mode cannot rewrite it: the argument at the call is a parameter, not a literal.
 - **One value per call.** A row, loop iteration or target framework with a value of its own needs a call or a baseline
   file of its own. Accept mode refuses most such cases in the run, but when the target framework whose value matches
   the literal runs before the one with another value, that one writes its value and both pass; the next run without
-  accept mode then fails for the first.
+  accept mode then fails for the first. A matching value leaves no record: a record could not tell the other target
+  framework of this run from a later run, and would refuse the next accepting run after a change of the code under
+  test.
 - **Save before accepting.** Accept mode rewrites the test file on disk. Save the files open in your editor before an
   accepting run, and let the editor reload them afterwards: an editor that saves an older copy over the file undoes
   the rewrite, and a file edited after the build is refused until the next build.
@@ -1065,9 +1081,10 @@ The document carries the two marker lines, and the block between them:
   that is itself a symbolic link is compared, but accept mode throws an `IOException` for it rather than turn the link
   into a file: pass the path of the file it leads to. Accepting evaluations of one document run one at a time, within
   a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
-  lock file in a folder of the temporary folder named after the user (`SnapshotAssertions-<user>`); an evaluation
-  waits up to about 30 seconds while another process holds it, then throws an `IOException`, and it observes the
-  test's cancellation token. The lock file stays for the next evaluation.
+  lock file in a folder of the temporary folder named after the user (`SnapshotAssertions-<user>`, for its user only
+  on Linux and macOS), which inline snapshots in the same file share; an evaluation waits up to about 30 seconds while
+  another process holds it, then throws an `IOException`, and it observes the test's cancellation token. The lock file
+  stays for the next evaluation.
 - **No block, no write.** A document that does not exist, that has no begin marker line, that has it on more than one
   line, or that has no end marker line after it fails the assertion, in accept mode too: add the marker lines first.
 - **Encoding.** A document is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark. One that

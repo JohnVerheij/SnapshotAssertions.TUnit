@@ -14,6 +14,7 @@ internal sealed class CSharpSourceScanner
     private readonly List<CSharpToken> _tokens = [];
     private readonly List<int> _lineStarts = [0];
     private int _position;
+    private bool _renumbersLines;
 
     /// <summary>Initializes a scanner over a text.</summary>
     /// <param name="text">The C# source.</param>
@@ -22,7 +23,7 @@ internal sealed class CSharpSourceScanner
         _text = text;
         for (var i = 0; i < text.Length; i++)
         {
-            if (IsLineTerminator(text[i]) && !(text[i] is '\r' && i + 1 < text.Length && text[i + 1] is '\n'))
+            if (EndsLine(text, i))
                 _lineStarts.Add(i + 1);
         }
     }
@@ -34,17 +35,52 @@ internal sealed class CSharpSourceScanner
     /// construct starts and what is wrong; otherwise the default.</param>
     /// <returns><see langword="true"/> when the whole text was read.</returns>
     internal static bool TryScan(string text, out IReadOnlyList<CSharpToken> tokens, out (int Line, string Reason) error)
+        => TryScan(text, out tokens, out error, out _);
+
+    /// <summary>Splits a C# source text into tokens, and tells whether it has a <c>#line</c> directive that renumbers its
+    /// lines.</summary>
+    /// <param name="text">The C# source.</param>
+    /// <param name="tokens">The tokens, in source order.</param>
+    /// <param name="error">When the text cannot be read, the 1-based line where the construct starts and what is wrong;
+    /// otherwise the default.</param>
+    /// <param name="renumbersLines">Whether a preprocessor line (outside literals and comments) is a <c>#line</c>
+    /// directive with a line number or a span (<see cref="RenumbersLines"/>).</param>
+    /// <returns><see langword="true"/> when the whole text was read.</returns>
+    internal static bool TryScan(string text, out IReadOnlyList<CSharpToken> tokens, out (int Line, string Reason) error, out bool renumbersLines)
     {
         var scanner = new CSharpSourceScanner(text);
         error = scanner.ScanAll();
         tokens = scanner._tokens;
+        renumbersLines = scanner._renumbersLines;
         return error.Reason is null;
+    }
+
+    /// <summary>Returns whether a preprocessor line is a <c>#line</c> directive with a line number or a span, which
+    /// renumbers the lines after it; <c>#line default</c> and <c>#line hidden</c> renumber nothing.</summary>
+    /// <param name="directive">The line, from its <c>#</c>.</param>
+    /// <returns><see langword="true"/> for such a directive.</returns>
+    internal static bool RenumbersLines(ReadOnlySpan<char> directive)
+    {
+        var name = directive[1..].TrimStart(" \t");
+        if (!name.StartsWith("line", StringComparison.Ordinal))
+            return false;
+
+        var argument = name[4..].TrimStart(" \t");
+        return argument.Length < name.Length - 4 && argument.Length > 0 && (char.IsAsciiDigit(argument[0]) || argument[0] is '(');
     }
 
     /// <summary>Returns whether a character ends a line in C# source.</summary>
     /// <param name="c">The character.</param>
     /// <returns><see langword="true"/> for a carriage return, line feed, U+0085, U+2028 or U+2029.</returns>
     internal static bool IsLineTerminator(char c) => c is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029';
+
+    /// <summary>Returns whether a line ends at a character: a line terminator, except a carriage return that a line feed
+    /// follows (the pair ends one line, at the line feed).</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="index">The character's index.</param>
+    /// <returns><see langword="true"/> when the line ends there.</returns>
+    internal static bool EndsLine(ReadOnlySpan<char> text, int index)
+        => IsLineTerminator(text[index]) && !(text[index] is '\r' && index + 1 < text.Length && text[index + 1] is '\n');
 
     /// <summary>Reads the whole text.</summary>
     /// <returns>The error, or the default when there is none.</returns>
@@ -120,7 +156,9 @@ internal sealed class CSharpSourceScanner
 
         if (c is '#' && OnlyWhiteSpaceBeforeOnLine())
         {
+            var start = _position;
             SkipToLineEnd();
+            _renumbersLines |= RenumbersLines(_text.AsSpan(start, _position - start));
             return true;
         }
 
