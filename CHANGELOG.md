@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Scrubbers.NamedNumbers(IEnumerable<string> names, string kind)`** replaces the number after each name and `=` with `<kind>`: `Scrubbers.NamedNumbers(["gc0", "gc1"], "count")` turns `gc0=3 gc1=12` into `gc0=<count> gc1=<count>`, where `Scrubbers.Pattern` needed each name twice. A number is an optional minus sign, digits and an optional fraction after a decimal point; a unit after it stays (`uptime=12s` becomes `uptime=<seconds>s`).
 - **`SnapshotEvaluator.EvaluateAsync(string, SnapshotPaths, SnapshotOptions, CancellationToken)`** takes the token right after the options, with accept mode from the environment: `EvaluateAsync(content, paths, options, ct)` instead of `EvaluateAsync(content, paths, options, cancellationToken: ct)`.
 
 ### Changed

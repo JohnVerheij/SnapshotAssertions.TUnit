@@ -53,6 +53,7 @@ namespace SnapshotAssertions
         public static SnapshotAssertions.SnapshotScrubber Combine(params SnapshotAssertions.SnapshotScrubber[] scrubbers) { }
         public static SnapshotAssertions.SnapshotScrubber IndexedPattern(System.Text.RegularExpressions.Regex pattern, string kind) { }
         public static SnapshotAssertions.SnapshotScrubber IndexedPattern(string pattern, string kind) { }
+        public static SnapshotAssertions.SnapshotScrubber NamedNumbers(System.Collections.Generic.IEnumerable<string> names, string kind) { }
         public static SnapshotAssertions.SnapshotScrubber Pattern(System.Text.RegularExpressions.Regex pattern, string token) { }
         public static SnapshotAssertions.SnapshotScrubber Pattern(string pattern, string token) { }
     }
