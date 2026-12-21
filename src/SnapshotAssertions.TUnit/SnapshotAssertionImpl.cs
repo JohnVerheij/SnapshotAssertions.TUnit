@@ -55,22 +55,34 @@ internal static class SnapshotAssertionImpl
         string? projectBaselinePath = null,
         CancellationToken cancellationToken = default)
     {
-        if (scrubbers is { Count: > 0 })
-        {
-            var state = new SnapshotScrubberState();
-            for (var i = 0; i < scrubbers.Count; i++)
-            {
-                var scrubber = scrubbers[i];
-                content = scrubber.Apply(content, state)
-                    ?? throw new InvalidOperationException(
-                        $"The scrubber {scrubber.GetType().Name} returned null; a scrubber must return a string.");
-            }
-        }
-
+        content = ApplyScrubbers(content, scrubbers);
         var result = await SnapshotEvaluator.EvaluateAsync(content, paths, options, cancellationToken).ConfigureAwait(false);
         return result.IsPass
             ? AssertionResult.Passed
             : AssertionResult.Failed(DescribeFailure(result, projectBaselinePath));
+    }
+
+    /// <summary>Applies a scrubber chain to the content, left to right with one shared
+    /// <see cref="SnapshotScrubberState"/>.</summary>
+    /// <param name="content">The actual text.</param>
+    /// <param name="scrubbers">The scrubber chain, or <see langword="null"/>.</param>
+    /// <returns>The scrubbed text.</returns>
+    /// <exception cref="InvalidOperationException">A scrubber returned <see langword="null"/>.</exception>
+    internal static string ApplyScrubbers(string content, IReadOnlyList<SnapshotScrubber>? scrubbers)
+    {
+        if (scrubbers is not { Count: > 0 })
+            return content;
+
+        var state = new SnapshotScrubberState();
+        for (var i = 0; i < scrubbers.Count; i++)
+        {
+            var scrubber = scrubbers[i];
+            content = scrubber.Apply(content, state)
+                ?? throw new InvalidOperationException(
+                    $"The scrubber {scrubber.GetType().Name} returned null; a scrubber must return a string.");
+        }
+
+        return content;
     }
 
     /// <summary>
