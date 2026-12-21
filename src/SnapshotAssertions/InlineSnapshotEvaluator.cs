@@ -13,11 +13,12 @@ namespace SnapshotAssertions;
 /// Accept mode finds the call by its method name on the recorded line in the calling member, and tells calls on one
 /// line apart by their expected source text.
 /// It rewrites only an absent argument, <see langword="null"/> or a string literal without interpolation, and refuses
-/// with an <see cref="InvalidOperationException"/> what it cannot do safely. Rewrites of one file run one at a time,
-/// within a process and across processes, and a journal next to the file's lock file lets every process of the run
-/// move a recorded line by the rewrites above it; a source file that changed since the build in any other way is
-/// refused. A call that another process already rewrote with the same value passes. In accept mode a matching value is
-/// checked against the source file too, when the file has not changed since the build other than by accept mode.
+/// with an <see cref="InvalidOperationException"/> what it cannot do safely. It rewrites a source file only when the file
+/// is the text the build compiled (the checksum the compiler recorded in the test assembly's portable PDB) or that text as
+/// accept mode rewrote it; a journal next to the file's lock file lets every process of the build move a recorded line by
+/// the rewrites above it. Rewrites of one file run one at a time, within a process and across processes. A call that
+/// another process already rewrote with the same value passes. In accept mode a matching value is checked against the
+/// source file too, when the file can be trusted.
 /// </remarks>
 public static class InlineSnapshotEvaluator
 {
@@ -85,7 +86,7 @@ public static class InlineSnapshotEvaluator
         // written a different one), and a call reached with two values in one run is refused either way.
         var written = SnapshotComparer.NormalizeForWrite(actualContent, options);
         if (acceptMode)
-            return await InlineSnapshotRewriter.AcceptAsync(site, written, options, matched, AppContext.BaseDirectory, InlineSnapshotRewriter.BuildTimeUtc, cancellationToken).ConfigureAwait(false);
+            return await InlineSnapshotRewriter.AcceptAsync(site, written, options, matched, AppContext.BaseDirectory, cancellationToken).ConfigureAwait(false);
 
         return site.Expected is null
             ? InlineSnapshotResult.NoExpectedValue(site, written)

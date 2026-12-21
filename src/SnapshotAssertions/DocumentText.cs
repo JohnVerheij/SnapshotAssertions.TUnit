@@ -19,9 +19,13 @@ internal sealed class DocumentText
     /// <param name="text">The text, without the byte order mark.</param>
     /// <param name="encoding">The encoding the text was decoded with.</param>
     /// <param name="preamble">The byte order mark the file starts with; empty when it has none.</param>
-    private DocumentText(string text, Encoding encoding, byte[] preamble)
+    /// <param name="bytes">The file's bytes as read.</param>
+    /// <param name="path">The full path the document was read from.</param>
+    private DocumentText(string text, Encoding encoding, byte[] preamble, byte[] bytes, string path)
     {
         Text = text;
+        Bytes = bytes;
+        Path = path;
         _encoding = encoding;
         _preamble = preamble;
         Lines = Split(text);
@@ -29,6 +33,12 @@ internal sealed class DocumentText
 
     /// <summary>The text, without the byte order mark.</summary>
     internal string Text { get; }
+
+    /// <summary>The file's bytes as read, byte order mark included.</summary>
+    internal byte[] Bytes { get; }
+
+    /// <summary>The full path the document was read from.</summary>
+    internal string Path { get; }
 
     /// <summary>The lines, in document order.</summary>
     internal IReadOnlyList<DocumentLine> Lines { get; }
@@ -58,7 +68,7 @@ internal sealed class DocumentText
                 encoding.WebName));
         }
 
-        return new DocumentText(text, encoding, bytes[..markLength]);
+        return new DocumentText(text, encoding, bytes[..markLength], bytes, path);
     }
 
     /// <summary>Returns whether a line's content, without its line break, is the given text (ordinally), without

@@ -891,17 +891,21 @@ How the comparison works:
   literal, but accept mode cannot rewrite it (see below).
 - A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
   file is never read or written. In accept mode a matching value is checked against the source file too, when the file
-  has not changed since the build other than by accept mode in this run: the call must still hold it. A call reached
-  with two different values in one run is refused even when one of them matches.
+  is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it, and no other
+  test process of the run may rewrite it with a different value. A call reached with two different values in one run is
+  refused even when one of them matches.
 
 How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the method name
 (`[CallerLineNumber]`), the calling member (`[CallerMemberName]`) and the source text of the argument
 (`[CallerArgumentExpression]`). Accept mode looks for a call to `MatchesInlineSnapshot` on that line, in the calling
-member, and tells two calls on one line apart by their argument text. Every rewrite of the run is recorded in a journal
-next to the source file's lock file (the line of the call and the lines it added or removed, and a hash of the file
-after it), so every test process of the run moves the recorded line by the rewrites above it, whichever process made
-them. A source file that changed since the build in any other way (edited, or rewritten by an earlier run that this
-build does not include) is refused rather than searched: rebuild and run again. It re-reads the file for each rewrite.
+member, and tells two calls on one line apart by their argument text. Those lines are the lines of the text the build
+compiled, so accept mode first checks that the file is that text: the compiler records a SHA-256 checksum of every
+source file in the test assembly's PDB, and accept mode compares the file's bytes with it. Every rewrite is recorded in
+a journal next to the source file's lock file (the checksum of the compiled text, the line of the call and the lines it
+added or removed, and the checksum of the file after it), so every test process of the same build moves the recorded
+line by the rewrites above it, whichever process made them. A source file that is neither the compiled text nor that
+text as accept mode rewrote it (edited after the build, or a build of an older text) is refused rather than searched:
+rebuild and run again. It re-reads the file for each rewrite.
 The rest of the file keeps every byte, its encoding and its byte
 order mark (a source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark), and the
 write goes through a temporary file in the same folder that then replaces the source file.
@@ -947,9 +951,11 @@ the file and what to do, when:
 - **The argument is not a string literal or `null`:** an interpolated or concatenated string, a constant, or the
   parameter of a helper method that passes the expected text on. Write a regular, verbatim or raw literal, or leave the
   argument out.
-- **The file changed since the build,** other than by accept mode in this run (edited after the build, or rewritten by
-  an earlier run that this build does not include), or the call is not where the build recorded it. Rebuild and run
-  with `SNAPSHOT_ACCEPT=1` again.
+- **The file is not the text the build compiled,** nor that text as accept mode rewrote it (edited after the build, or
+  a build of an older text), or the call is not where the build recorded it. Rebuild and run with `SNAPSHOT_ACCEPT=1`
+  again. Without a compiled checksum (no portable PDB) accept mode cannot tell, and refuses too.
+- **Another test process passed the call with its current value** in this run, and this one has a different value:
+  content that differs per target framework cannot be one inline snapshot.
 - **The call holds another value:** another test process, such as the run of another target framework, wrote a
   different value into it. Content that differs per target framework or per `[Arguments]` row cannot be one inline
   snapshot: give each value its own call, or use `MatchesSnapshot()`, which names a baseline per row and can take a
@@ -971,6 +977,9 @@ these checks runs: a call reached with two different values simply fails for the
 ### Inline snapshot limitations
 
 - **C# only.** Accept mode rewrites `.cs` files. Raw literals need C# 11 or later; .NET 10 projects default to C# 14.
+- **A portable PDB.** Accept mode reads the compiled checksum of the source file from the PDB next to the test assembly,
+  or embedded in it: `DebugType` `portable` (the default) or `embedded`. Without one (`DebugType` `none`, or a Windows
+  PDB) it refuses to rewrite; matching values still pass.
 - **No helper methods.** A method of your own that takes the expected text and passes it to `MatchesInlineSnapshot`
   compares, but accept mode cannot rewrite it: the argument at the call is a parameter, not a literal.
 - **One value per call.** A row, loop iteration or target framework with a value of its own needs a call or a baseline
