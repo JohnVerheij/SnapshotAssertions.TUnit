@@ -520,12 +520,12 @@ internal sealed class DocumentBlockEvaluatorTests
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        await Assert.That(DocumentBlockEvaluator.UserName("alice", "bob")).IsEqualTo("alice");
-        await Assert.That(DocumentBlockEvaluator.UserName("", "bob")).IsEqualTo("bob");
-        await Assert.That(DocumentBlockEvaluator.UserName("", "")).IsEqualTo("user");
-        await Assert.That(DocumentBlockEvaluator.UserName("", null)).IsEqualTo("user");
+        await Assert.That(ExclusiveFileGate.UserName("alice", "bob")).IsEqualTo("alice");
+        await Assert.That(ExclusiveFileGate.UserName("", "bob")).IsEqualTo("bob");
+        await Assert.That(ExclusiveFileGate.UserName("", "")).IsEqualTo("user");
+        await Assert.That(ExclusiveFileGate.UserName("", null)).IsEqualTo("user");
         await Assert.That(Path.GetFileName(Path.GetDirectoryName(DocumentBlockEvaluator.LockFilePath(Path.GetFullPath("doc.md")))))
-            .IsEqualTo("SnapshotAssertions-" + DocumentBlockEvaluator.UserName());
+            .IsEqualTo("SnapshotAssertions-" + ExclusiveFileGate.UserName());
     }
 
     /// <summary>A replacement that keeps failing (the target is a folder, on every platform) throws after the bounded

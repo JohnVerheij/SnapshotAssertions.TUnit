@@ -156,7 +156,7 @@ public static class SnapshotEvaluator
     /// <param name="normalizedActual">The already-normalized actual content.</param>
     /// <param name="options">The comparison options.</param>
     /// <returns>The rendered diff text for <see cref="SnapshotResult.Mismatched"/>.</returns>
-    private static string RenderMismatchDiff(string expectedContent, string normalizedActual, SnapshotOptions options)
+    internal static string RenderMismatchDiff(string expectedContent, string normalizedActual, SnapshotOptions options)
     {
         var normalizedExpected = SnapshotComparer.NormalizeForWrite(expectedContent, options);
         var diff = LineDiffRenderer.Render(normalizedExpected, normalizedActual);

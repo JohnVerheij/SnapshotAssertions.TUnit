@@ -36,6 +36,30 @@ namespace SnapshotAssertions
         public string Describe() { }
         public void WriteDescription(System.IO.TextWriter writer) { }
     }
+    public static class InlineSnapshotEvaluator
+    {
+        public static System.Threading.Tasks.Task<SnapshotAssertions.InlineSnapshotResult> EvaluateAsync(string actualContent, SnapshotAssertions.InlineSnapshotSite site, SnapshotAssertions.SnapshotOptions options, System.Threading.CancellationToken cancellationToken = default) { }
+        public static System.Threading.Tasks.Task<SnapshotAssertions.InlineSnapshotResult> EvaluateAsync(string actualContent, SnapshotAssertions.InlineSnapshotSite site, SnapshotAssertions.SnapshotOptions options, bool acceptMode, System.Threading.CancellationToken cancellationToken = default) { }
+    }
+    public sealed class InlineSnapshotResult
+    {
+        public string FilePath { get; }
+        public bool IsPass { get; }
+        public int LineNumber { get; }
+        public SnapshotAssertions.SnapshotMatchOutcome Outcome { get; }
+        public string Describe() { }
+        public void WriteDescription(System.IO.TextWriter writer) { }
+    }
+    public sealed class InlineSnapshotSite : System.IEquatable<SnapshotAssertions.InlineSnapshotSite>
+    {
+        public InlineSnapshotSite() { }
+        public string? Expected { get; init; }
+        public string? ExpectedExpression { get; init; }
+        public required string FilePath { get; init; }
+        public required int LineNumber { get; init; }
+        public string? MemberName { get; init; }
+        public required string MethodName { get; init; }
+    }
     public static class LineDiffRenderer
     {
         public const int MaxDifferingLines = 20;

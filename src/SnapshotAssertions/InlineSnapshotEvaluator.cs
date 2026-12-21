@@ -1,0 +1,105 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace SnapshotAssertions;
+
+/// <summary>
+/// Compares content with the expected text of an inline snapshot, a string literal in a C# source file, and in accept
+/// mode rewrites that literal when they differ. Test-framework adapters call it and translate the
+/// <see cref="InlineSnapshotResult"/> into their framework's pass/fail vocabulary.
+/// </summary>
+/// <remarks>
+/// Accept mode finds the call by its method name on the recorded line (moved by this process's own earlier rewrites of
+/// the file), tells calls on one line apart by their expected source text, and otherwise searches the calling member.
+/// It rewrites only an absent argument, <see langword="null"/> or a string literal without interpolation, and refuses
+/// with an <see cref="InvalidOperationException"/> what it cannot do safely. Rewrites of one file run one at a time,
+/// within a process and across processes; a call that another process already rewrote with the same value passes.
+/// </remarks>
+public static class InlineSnapshotEvaluator
+{
+    /// <summary>
+    /// Compares <paramref name="actualContent"/> with <see cref="InlineSnapshotSite.Expected"/> and, when accept mode is
+    /// active (<see cref="SnapshotAcceptMode.IsActive()"/>), rewrites the call's literal when they differ or the call has
+    /// no expected value.
+    /// </summary>
+    /// <param name="actualContent">The value produced by the test, after any scrubbers.</param>
+    /// <param name="site">The call.</param>
+    /// <param name="options">The comparison options; <see cref="SnapshotLineEndingMode.Ordinal"/> is refused.</param>
+    /// <param name="cancellationToken">A token to cancel the evaluation.</param>
+    /// <returns>The result.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="options"/> compares line endings, or
+    /// <paramref name="site"/> has no method name or file path.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The site's line number is below 1, or an option holds a value
+    /// outside its enum.</exception>
+    /// <exception cref="InvalidOperationException">Accept mode cannot rewrite the call.</exception>
+    /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the source file was refused.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public static Task<InlineSnapshotResult> EvaluateAsync(
+        string actualContent, InlineSnapshotSite site, SnapshotOptions options, CancellationToken cancellationToken = default)
+        => EvaluateAsync(actualContent, site, options, SnapshotAcceptMode.IsActive(), cancellationToken);
+
+    /// <summary>
+    /// Compares <paramref name="actualContent"/> with <see cref="InlineSnapshotSite.Expected"/> and, when
+    /// <paramref name="acceptMode"/> is set, rewrites the call's literal when they differ or the call has no expected
+    /// value, whatever the environment says.
+    /// </summary>
+    /// <param name="actualContent">The value produced by the test, after any scrubbers.</param>
+    /// <param name="site">The call.</param>
+    /// <param name="options">The comparison options; <see cref="SnapshotLineEndingMode.Ordinal"/> is refused.</param>
+    /// <param name="acceptMode">Whether to rewrite a literal that differs.</param>
+    /// <param name="cancellationToken">A token to cancel the evaluation.</param>
+    /// <returns>The result.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="options"/> compares line endings, or
+    /// <paramref name="site"/> has no method name or file path.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The site's line number is below 1, or an option holds a value
+    /// outside its enum.</exception>
+    /// <exception cref="InvalidOperationException">Accept mode cannot rewrite the call.</exception>
+    /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the source file was refused.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public static async Task<InlineSnapshotResult> EvaluateAsync(
+        string actualContent, InlineSnapshotSite site, SnapshotOptions options, bool acceptMode, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actualContent);
+        ArgumentNullException.ThrowIfNull(site);
+        ArgumentNullException.ThrowIfNull(options);
+        ThrowIfInvalid(site, options);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (site.Expected is not null && SnapshotComparer.AreEqual(actualContent, site.Expected, options))
+            return InlineSnapshotResult.Matched(site);
+
+        var written = SnapshotComparer.NormalizeForWrite(actualContent, options);
+        if (acceptMode)
+            return await InlineSnapshotRewriter.AcceptAsync(site, written, options, AppContext.BaseDirectory, cancellationToken).ConfigureAwait(false);
+
+        return site.Expected is null
+            ? InlineSnapshotResult.NoExpectedValue(site, written)
+            : InlineSnapshotResult.Mismatched(site, SnapshotEvaluator.RenderMismatchDiff(site.Expected, written, options));
+    }
+
+    /// <summary>The refusal of options that compare line endings.</summary>
+    internal const string OrdinalRefusal = "An inline snapshot cannot compare line endings (LineEndingMode = Ordinal): its literal has the line endings of the source file as checked out. Leave LineEndingMode at NormalizeToLF, or use MatchesSnapshot() for output whose line endings are the contract.";
+
+    /// <summary>Checks a site and the options.</summary>
+    /// <param name="site">The call.</param>
+    /// <param name="options">The options.</param>
+    /// <exception cref="ArgumentException">The options compare line endings, or the site has no method name or file
+    /// path.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The site's line number is below 1.</exception>
+    private static void ThrowIfInvalid(InlineSnapshotSite site, SnapshotOptions options)
+    {
+        if (options.LineEndingMode is SnapshotLineEndingMode.Ordinal)
+            throw new ArgumentException(OrdinalRefusal, nameof(options));
+        if (string.IsNullOrWhiteSpace(site.MethodName))
+            throw new ArgumentException("The site has no method name.", nameof(site));
+        if (string.IsNullOrWhiteSpace(site.FilePath))
+            throw new ArgumentException("The site has no file path.", nameof(site));
+        if (site.LineNumber < 1)
+            throw new ArgumentOutOfRangeException(nameof(site), site.LineNumber, "The site's line number must be 1 or more.");
+    }
+}

@@ -128,10 +128,8 @@ public static class DocumentBlockEvaluator
     }
 
     /// <summary>
-    /// Compares and writes while no other accepting evaluation of the document runs: it waits for the document's gate in
-    /// this process, then opens the document's lock file without sharing, waiting a bounded time while another process
-    /// holds it. The lock file stays, for the next evaluation: removing it after use would let two processes on a system
-    /// with advisory locks hold the lock at once.
+    /// Compares and writes while no other accepting evaluation of the document runs, in this process or another one
+    /// (<see cref="ExclusiveFileGate"/>).
     /// </summary>
     /// <param name="block">The actual block's lines.</param>
     /// <param name="fullPath">The full path of the document.</param>
@@ -139,43 +137,13 @@ public static class DocumentBlockEvaluator
     /// <param name="cancellationToken">A token to cancel the evaluation.</param>
     /// <returns>The result.</returns>
     /// <exception cref="IOException">Another process held the lock file for the whole wait.</exception>
-    private static async Task<DocumentBlockResult> AcceptExclusiveAsync(
+    private static Task<DocumentBlockResult> AcceptExclusiveAsync(
         string[] block, string fullPath, Markers markers, CancellationToken cancellationToken)
-    {
-        var gate = DocumentGates.GetOrAdd(fullPath, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        SafeFileHandle? lockHandle = null;
-        try
-        {
-            var lockPath = LockFilePath(fullPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
-            ExceptionDispatchInfo? denied = null;
-            await SnapshotEvaluator.RetryTransientAsync(
-                () =>
-                {
-                    // Another holder shows as an IOException, which passes by waiting; a refused access does not, so it
-                    // ends the wait at once instead of after the whole wait.
-                    try
-                    {
-                        lockHandle = File.OpenHandle(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                    }
-                    catch (UnauthorizedAccessException exception)
-                    {
-                        denied = ExceptionDispatchInfo.Capture(exception);
-                    }
-                },
-                lockPath,
-                LockAttempts,
-                cancellationToken).ConfigureAwait(false);
-            denied?.Throw();
-            return await CompareAsync(block, fullPath, markers, write: true, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            lockHandle?.Dispose();
-            gate.Release();
-        }
-    }
+        => ExclusiveFileGate.RunAsync(
+            fullPath,
+            LockPrefix,
+            () => CompareAsync(block, fullPath, markers, write: true, cancellationToken),
+            cancellationToken);
 
     /// <summary>Compares the block with the document's, and writes it there when they differ and
     /// <paramref name="write"/> is set.</summary>
@@ -316,38 +284,11 @@ public static class DocumentBlockEvaluator
         }
     }
 
-    /// <summary>
-    /// Returns the path of a document's lock file: in the folder <c>SnapshotAssertions-&lt;user&gt;</c> of the temporary
-    /// folder (one per user, as the temporary folder can be shared between users), named after a hash of the document's
-    /// full path in upper case, so that the spellings of one path on a case-insensitive file system share it.
-    /// </summary>
+    /// <summary>Returns the path of a document's lock file (<see cref="ExclusiveFileGate.LockFilePath"/> with the
+    /// <c>document-</c> prefix).</summary>
     /// <param name="fullPath">The full path of the document.</param>
     /// <returns>The lock file's path.</returns>
-    internal static string LockFilePath(string fullPath)
-    {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant()));
-        return Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + UserName(), "document-" + Convert.ToHexString(hash, 0, 16) + ".lock");
-    }
-
-    /// <summary>Returns the name of the user the lock folder is named after: the account name, else the <c>USER</c>
-    /// variable (a process whose user ID has no account entry, as in some containers, has no account name), else
-    /// <c>user</c>.</summary>
-    /// <returns>The name.</returns>
-    internal static string UserName()
-        => UserName(Environment.UserName, Environment.GetEnvironmentVariable("USER"));
-
-    /// <summary>Picks the user name from the account name and the <c>USER</c> variable.</summary>
-    /// <param name="accountName">The account name, empty when the user has no account entry.</param>
-    /// <param name="userVariable">The <c>USER</c> variable, or <see langword="null"/>.</param>
-    /// <returns>The first of the two that is not empty, else <c>user</c>.</returns>
-    internal static string UserName(string accountName, string? userVariable)
-    {
-        if (!string.IsNullOrEmpty(accountName))
-            return accountName;
-
-        return string.IsNullOrEmpty(userVariable) ? "user" : userVariable;
-    }
-
+    internal static string LockFilePath(string fullPath) => ExclusiveFileGate.LockFilePath(fullPath, LockPrefix);
 
     /// <summary>Throws when a marker holds a line break.</summary>
     /// <param name="marker">The marker.</param>
@@ -401,13 +342,8 @@ public static class DocumentBlockEvaluator
         return false;
     }
 
-    /// <summary>The attempts to open the lock file, 20 milliseconds apart: about 30 seconds, enough for another process to
-    /// finish its own comparison and write of the document.</summary>
-    private const int LockAttempts = 1500;
-
-    /// <summary>One gate per document (full path, case-insensitive), so that accepting evaluations of a document within a
-    /// process wait here rather than on its lock file.</summary>
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> DocumentGates = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The prefix of a document's lock file name.</summary>
+    private const string LockPrefix = "document-";
 
     /// <summary>The marker lines of a block.</summary>
     /// <param name="Begin">The line that opens the block.</param>
