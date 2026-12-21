@@ -10,9 +10,10 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// Accept mode for inline snapshots: finds the call in its source file and writes the value into its literal, one
-/// rewrite of a file at a time. Keeps, for the life of the process, the line shifts of its own rewrites per file (so a
-/// later call's recorded line can be moved by them) and the value each call was accepted with (so a call reached with a
-/// second value is refused rather than rewritten twice).
+/// rewrite of a file at a time across test processes. The recorded line is moved by every rewrite of the run above it,
+/// from the file's <see cref="InlineRewriteJournal"/>; a source file that changed since the build in any other way is
+/// refused rather than guessed at. Keeps, for the life of the process, the value each call was reached with, so that a
+/// call reached with a second value is refused.
 /// </summary>
 internal static class InlineSnapshotRewriter
 {
@@ -22,169 +23,269 @@ internal static class InlineSnapshotRewriter
     /// <summary>The longest expression shown in a refusal.</summary>
     private const int ShownExpressionLength = 60;
 
-    /// <summary>Per source file (full path, case-insensitive): the recorded line and the change in its line count of each
-    /// rewrite this process made. Read and written under the file's gate.</summary>
-    private static readonly ConcurrentDictionary<string, List<(int Line, int Delta)>> Shifts = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Per call (recorded path, line and expected expression, compared ordinally): the value it was reached
+    /// with in accept mode.</summary>
+    private static readonly ConcurrentDictionary<string, string> ReachedValues = new(StringComparer.Ordinal);
 
-    /// <summary>Per call (full path, recorded line and expected expression): the value it was accepted with.</summary>
-    private static readonly ConcurrentDictionary<string, string> AcceptedValues = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>When this process's test assembly was built, or <see langword="null"/> when it cannot be told.</summary>
+    private static readonly Lazy<DateTime?> BuildTime = new(
+        static () => FindBuildTime(AppDomain.CurrentDomain.FriendlyName, AppContext.BaseDirectory, Environment.ProcessPath));
 
     /// <summary>What locating a call found.</summary>
     private enum Finding
     {
-        /// <summary>No call to rewrite or up to date.</summary>
-        None,
-
-        /// <summary>The call to rewrite.</summary>
+        /// <summary>The call, holding the expected expression the build recorded.</summary>
         Target,
 
-        /// <summary>A call that already holds the value.</summary>
+        /// <summary>The call, already holding the value.</summary>
         UpToDate,
     }
 
-    /// <summary>Writes a value into the call's literal, or finds it written there.</summary>
+    /// <summary>
+    /// Writes a value into the call's literal, finds it written there, or, for a value that matched the compiled
+    /// expected value, checks that the call still holds it.
+    /// </summary>
     /// <param name="site">The call.</param>
     /// <param name="value">The value, in the form written for the options.</param>
-    /// <param name="options">The options, to compare with an earlier accepted value.</param>
+    /// <param name="options">The options, to compare values.</param>
+    /// <param name="matched">Whether the value matched the compiled expected value.</param>
     /// <param name="baseDirectory">The folder to search up from for a mapped source path.</param>
+    /// <param name="buildTimeUtc">When the tests were built (<see cref="BuildTimeUtc"/>), or <see langword="null"/> when
+    /// it cannot be told.</param>
     /// <param name="cancellationToken">A token to cancel the wait and the write.</param>
-    /// <returns>An accepted result.</returns>
+    /// <returns>A matched or accepted result.</returns>
     /// <exception cref="InvalidOperationException">The call cannot be rewritten.</exception>
     /// <exception cref="IOException">The source file is a symbolic link, or cannot be read or replaced.</exception>
     internal static Task<InlineSnapshotResult> AcceptAsync(
-        InlineSnapshotSite site, string value, SnapshotOptions options, string baseDirectory, CancellationToken cancellationToken)
+        InlineSnapshotSite site, string value, SnapshotOptions options, bool matched, string baseDirectory, DateTime? buildTimeUtc, CancellationToken cancellationToken)
     {
-        if (!InlineSnapshotLocator.IsRewritable(site.ExpectedExpression))
-            throw new InvalidOperationException(Format("Accept mode cannot rewrite the inline snapshot at {0}: its expected value is {1}, not a string literal. Write the expected text as a regular, verbatim or raw string literal (not interpolated or concatenated), or leave the argument out, and run the test again.", Where(site), site.ExpectedExpression));
-        if (!site.FilePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(Format("Accept mode rewrites C# source files only; '{0}' is not one.", MessageText.EscapeLineBreaks(site.FilePath)));
+        if (ReachedBefore(site, value, options, matched) is { } earlier)
+            return Task.FromResult(earlier);
 
-        var fullPath = SourcePathResolver.Resolve(site.FilePath, baseDirectory)
-            ?? throw new InvalidOperationException(Format("Accept mode cannot find the source file '{0}' of the inline snapshot at line {1}. A path that starts with /_/ comes from a build that maps source paths (ContinuousIntegrationBuild or PathMap) and was not found under the test binary's folders; accept needs a build of the sources on this machine.", MessageText.EscapeLineBreaks(site.FilePath), site.LineNumber));
-        if (new FileInfo(fullPath).LinkTarget is not null)
-            throw new IOException(Format("The source file '{0}' is a symbolic link. Accept mode replaces the file it writes, which would turn the link into a file.", MessageText.EscapeLineBreaks(fullPath)));
+        var fullPath = Writable(site, baseDirectory, refuse: !matched);
+        if (fullPath is null)
+            return Task.FromResult(InlineSnapshotResult.Matched(site));
 
         return ExclusiveFileGate.RunAsync(
-            fullPath, LockPrefix, () => RewriteAsync(site, value, options, fullPath, cancellationToken), cancellationToken);
+            fullPath, LockPrefix, () => RewriteAsync(site, value, options, matched, fullPath, buildTimeUtc, cancellationToken), cancellationToken);
     }
 
-    /// <summary>Reads the file, finds the call, and writes the value, under the file's gate.</summary>
-    /// <param name="site">The call.</param>
-    /// <param name="value">The value.</param>
-    /// <param name="options">The options.</param>
-    /// <param name="fullPath">The source file.</param>
-    /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>An accepted result.</returns>
-    private static async Task<InlineSnapshotResult> RewriteAsync(
-        InlineSnapshotSite site, string value, SnapshotOptions options, string fullPath, CancellationToken cancellationToken)
+    /// <summary>When this process's test assembly was built (<see cref="FindBuildTime"/>), or <see langword="null"/>
+    /// when it cannot be told.</summary>
+    internal static DateTime? BuildTimeUtc => BuildTime.Value;
+
+    /// <summary>Returns when the test assembly was built: the write time of the entry assembly in the base directory,
+    /// else of the process's own executable (a native one), else <see langword="null"/>.</summary>
+    /// <param name="friendlyName">The application's name, the entry assembly's.</param>
+    /// <param name="baseDirectory">The application's folder.</param>
+    /// <param name="processPath">The process's executable, or <see langword="null"/>.</param>
+    /// <returns>The build time in UTC, or <see langword="null"/>.</returns>
+    internal static DateTime? FindBuildTime(string friendlyName, string baseDirectory, string? processPath)
     {
-        var key = string.Join('\n', fullPath, site.LineNumber.ToString(CultureInfo.InvariantCulture), site.ExpectedExpression ?? "\0");
-        if (AcceptedValues.TryGetValue(key, out var earlier))
-            return AcceptAgain(site, value, earlier, options);
+        var assembly = Path.Combine(baseDirectory, friendlyName + ".dll");
+        if (File.Exists(assembly))
+            return File.GetLastWriteTimeUtc(assembly);
 
-        var document = await DocumentText.ReadAsync(fullPath, cancellationToken, "The source file '{0}' is not valid {1} text, so accept mode cannot rewrite its inline snapshot. A source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.").ConfigureAwait(false);
-        var shifts = Shifts.GetOrAdd(fullPath, static _ => []);
-        var (finding, target) = FindCall(document.Text, fullPath, site, value, ShiftedLine(shifts, site.LineNumber));
-        if (finding is Finding.Target)
-        {
-            var literal = LiteralFor(document.Text, target, value);
-            var old = document.Text.Substring(target.ArgumentStart, target.ArgumentLength);
-            await DocumentBlockEvaluator.WriteAtomicAsync(fullPath, document.ReplaceSpan(target.ArgumentStart, target.ArgumentLength, literal), cancellationToken).ConfigureAwait(false);
-            shifts.Add((site.LineNumber, LineBreaks(literal) - LineBreaks(old)));
-        }
-
-        AcceptedValues[key] = value;
-        return InlineSnapshotResult.Accepted(site);
+        var isHost = processPath is null || string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase);
+        return !isHost && File.Exists(processPath) ? File.GetLastWriteTimeUtc(processPath) : null;
     }
 
-    /// <summary>Accepts a call again that this process accepted before: with the same value, or refuses a second
+    /// <summary>Returns the result for a call this process reached before with an equal value; refuses a second
     /// value.</summary>
     /// <param name="site">The call.</param>
     /// <param name="value">The value now.</param>
-    /// <param name="earlier">The value it was accepted with.</param>
-    /// <param name="options">The options to compare them with.</param>
-    /// <returns>An accepted result.</returns>
-    /// <exception cref="InvalidOperationException">The values differ.</exception>
-    private static InlineSnapshotResult AcceptAgain(InlineSnapshotSite site, string value, string earlier, SnapshotOptions options)
+    /// <param name="options">The options to compare values with.</param>
+    /// <param name="matched">Whether the value matched the compiled expected value.</param>
+    /// <returns>The result, or <see langword="null"/> when the call was not reached before.</returns>
+    /// <exception cref="InvalidOperationException">The call was reached with another value.</exception>
+    private static InlineSnapshotResult? ReachedBefore(InlineSnapshotSite site, string value, SnapshotOptions options, bool matched)
     {
-        if (SnapshotComparer.AreEqual(value, earlier, options))
-            return InlineSnapshotResult.Accepted(site);
+        if (!ReachedValues.TryGetValue(Key(site), out var earlier))
+            return null;
+        if (!SnapshotComparer.AreEqual(value, earlier, options))
+            throw new InvalidOperationException(Format("The inline snapshot at {0} was reached with two different values in this run (a test with several [Arguments] rows, a loop, or a helper shared by tests). An inline snapshot holds one value: give each value its own call, or use MatchesSnapshot(), which names a baseline per row.", Where(site)));
 
-        throw new InvalidOperationException(Format("The inline snapshot at {0} was reached with two different values in this run (a test with several [Arguments] rows, a loop, or a helper shared by tests). An inline snapshot holds one value: give each value its own call, or use MatchesSnapshot(), which names a baseline per row.", Where(site)));
+        return matched ? InlineSnapshotResult.Matched(site) : InlineSnapshotResult.Accepted(site);
     }
 
-    /// <summary>Finds the call in the source: on its line (moved by this process's rewrites), else in the calling
-    /// member.</summary>
+    /// <summary>Checks that the call can be rewritten and finds its source file.</summary>
+    /// <param name="site">The call.</param>
+    /// <param name="baseDirectory">The folder to search up from for a mapped source path.</param>
+    /// <param name="refuse">Whether a call that cannot be rewritten is refused; otherwise (a matching value) it is not
+    /// checked.</param>
+    /// <returns>The full path of the source file, or <see langword="null"/> when a matching value cannot be
+    /// checked.</returns>
+    /// <exception cref="InvalidOperationException">The call cannot be rewritten.</exception>
+    /// <exception cref="IOException">The source file is a symbolic link.</exception>
+    private static string? Writable(InlineSnapshotSite site, string baseDirectory, bool refuse)
+    {
+        var problem = Unwritable(site);
+        var fullPath = problem is null ? SourcePathResolver.Resolve(site.FilePath, baseDirectory) : null;
+        if (problem is null && fullPath is null)
+            problem = Format("Accept mode cannot find the source file '{0}' of the inline snapshot at line {1}. A path that starts with /_/ comes from a build that maps source paths (ContinuousIntegrationBuild or PathMap) and was not found under the test binary's folders; accept needs a build of the sources on this machine.", MessageText.EscapeLineBreaks(site.FilePath), site.LineNumber);
+
+        if (problem is not null)
+            return refuse ? throw new InvalidOperationException(problem) : null;
+        if (new FileInfo(fullPath!).LinkTarget is null)
+            return fullPath;
+
+        return refuse
+            ? throw new IOException(Format("The source file '{0}' is a symbolic link. Accept mode replaces the file it writes, which would turn the link into a file.", MessageText.EscapeLineBreaks(fullPath!)))
+            : null;
+    }
+
+    /// <summary>Returns why a call cannot be rewritten whatever its file holds: an expected expression that is not a
+    /// literal, or a file that is not C#.</summary>
+    /// <param name="site">The call.</param>
+    /// <returns>The refusal, or <see langword="null"/>.</returns>
+    private static string? Unwritable(InlineSnapshotSite site)
+    {
+        if (!InlineSnapshotLocator.IsRewritable(site.ExpectedExpression))
+            return Format("Accept mode cannot rewrite the inline snapshot at {0}: its expected value is {1}, not a string literal. Write the expected text as a regular, verbatim or raw string literal (not interpolated or concatenated), or leave the argument out, and run the test again.", Where(site), site.ExpectedExpression);
+        return site.FilePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : Format("Accept mode rewrites C# source files only; '{0}' is not one.", MessageText.EscapeLineBreaks(site.FilePath));
+    }
+
+    /// <summary>Reads the file, finds the call, and writes the value when it differs, under the file's gate.</summary>
+    /// <param name="site">The call.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="options">The options.</param>
+    /// <param name="matched">Whether the value matched the compiled expected value.</param>
+    /// <param name="fullPath">The source file.</param>
+    /// <param name="buildTimeUtc">When the tests were built, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>A matched or accepted result.</returns>
+    private static async Task<InlineSnapshotResult> RewriteAsync(
+        InlineSnapshotSite site, string value, SnapshotOptions options, bool matched, string fullPath, DateTime? buildTimeUtc, CancellationToken cancellationToken)
+    {
+        if (ReachedBefore(site, value, options, matched) is { } earlier)
+            return earlier;
+
+        var document = await DocumentText.ReadAsync(fullPath, cancellationToken, "The source file '{0}' is not valid {1} text, so accept mode cannot rewrite its inline snapshot. A source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.").ConfigureAwait(false);
+        var text = document.Text;
+        var journalPath = Path.ChangeExtension(ExclusiveFileGate.LockFilePath(fullPath, LockPrefix), ".journal");
+        var journal = await CurrentJournalAsync(fullPath, text, journalPath, site, buildTimeUtc, cancellationToken).ConfigureAwait(false);
+        var (finding, call) = FindCall(text, fullPath, site, value, journal);
+        if (finding is Finding.Target && !matched)
+        {
+            var literal = LiteralFor(text, call, value);
+            var old = text.Substring(call.ArgumentStart, call.ArgumentLength);
+            await DocumentBlockEvaluator.WriteAtomicAsync(fullPath, document.ReplaceSpan(call.ArgumentStart, call.ArgumentLength, literal), cancellationToken).ConfigureAwait(false);
+            journal.Shifts.Add((site.LineNumber, LineBreaks(literal) - LineBreaks(old)));
+            journal.TextHash = InlineRewriteJournal.Hash(string.Concat(text.AsSpan(0, call.ArgumentStart), literal, text.AsSpan(call.ArgumentStart + call.ArgumentLength)));
+            await journal.WriteAsync(journalPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        ReachedValues[Key(site)] = value;
+        return matched ? InlineSnapshotResult.Matched(site) : InlineSnapshotResult.Accepted(site);
+    }
+
+    /// <summary>
+    /// Returns the journal that moves the recorded lines to the file as it is now: the run's journal when it started
+    /// after this build and the file is as its last rewrite left it, or a new one when the file has not changed since the
+    /// build.
+    /// </summary>
+    /// <param name="fullPath">The source file.</param>
+    /// <param name="text">Its text now.</param>
+    /// <param name="journalPath">The journal file.</param>
+    /// <param name="site">The call, for a refusal.</param>
+    /// <param name="buildTimeUtc">When the tests were built, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>The journal.</returns>
+    /// <exception cref="InvalidOperationException">The build time cannot be told, or the file changed since the build in
+    /// a way no rewrite of this run explains.</exception>
+    private static async Task<InlineRewriteJournal> CurrentJournalAsync(
+        string fullPath, string text, string journalPath, InlineSnapshotSite site, DateTime? buildTimeUtc, CancellationToken cancellationToken)
+    {
+        var buildTime = buildTimeUtc
+            ?? throw new InvalidOperationException(Format("Accept mode cannot rewrite the inline snapshot at {0}: it cannot tell when the tests were built (no entry assembly next to the test binary), so it cannot tell whether the source file changed since the build.", Where(site)));
+        var hash = InlineRewriteJournal.Hash(text);
+        var journal = await InlineRewriteJournal.ReadAsync(journalPath, cancellationToken).ConfigureAwait(false);
+        if (journal is not null && journal.StartedUtc > buildTime && string.Equals(journal.TextHash, hash, StringComparison.Ordinal))
+            return journal;
+        if (File.GetLastWriteTimeUtc(fullPath) <= buildTime)
+            return new InlineRewriteJournal(DateTime.UtcNow, hash);
+
+        throw new InvalidOperationException(Format("Accept mode cannot rewrite the inline snapshot at {0}: the source file changed since the build, other than by accept mode in this run, so the recorded line cannot be trusted. Rebuild and run with SNAPSHOT_ACCEPT=1 again.", Where(site)));
+    }
+
+    /// <summary>Finds the call on its recorded line, moved by the journal's rewrites above it (and, on the same line,
+    /// before it), in the calling member.</summary>
     /// <param name="text">The source.</param>
     /// <param name="fullPath">The source file, for a refusal.</param>
     /// <param name="site">The call's site.</param>
     /// <param name="value">The value.</param>
-    /// <param name="line">The call's line in the file as it is now.</param>
-    /// <returns>The call to rewrite, or one that is up to date.</returns>
+    /// <param name="journal">The journal.</param>
+    /// <returns>The call, holding the recorded expected expression or the value.</returns>
     /// <exception cref="InvalidOperationException">The source cannot be read, or the call is not found or not
     /// unique.</exception>
-    private static (Finding Finding, InlineCall Call) FindCall(string text, string fullPath, InlineSnapshotSite site, string value, int line)
+    private static (Finding Finding, InlineCall Call) FindCall(string text, string fullPath, InlineSnapshotSite site, string value, InlineRewriteJournal journal)
     {
         if (!CSharpSourceScanner.TryScan(text, out var tokens, out var error))
             throw new InvalidOperationException(Format("Accept mode cannot read the C# source of '{0}' at line {1}: {2}. Rewrite the expected value by hand.", MessageText.EscapeLineBreaks(fullPath), error.Line, error.Reason));
 
-        var onLine = InlineSnapshotLocator.FindCalls(text, tokens, site.MethodName, 0, tokens.Count - 1).FindAll(call => call.Line == line);
-        var found = Locate(text, onLine, site, value, refuseSeveral: true);
-        if (found.Finding is Finding.None && site.MemberName is not null)
-            found = Locate(text, CallsInMember(text, tokens, site), site, value, refuseSeveral: false);
+        var (from, to) = LineRange(journal.Shifts, site.LineNumber);
+        var bodies = string.IsNullOrEmpty(site.MemberName) ? [] : InlineSnapshotLocator.FindMemberBodies(text, tokens, site.MemberName);
+        var calls = InlineSnapshotLocator.FindCalls(text, tokens, site.MethodName, 0, tokens.Count - 1)
+            .FindAll(call => call.Line >= from && call.Line <= to && InBodies(tokens, bodies, call));
 
-        return found.Finding is Finding.None ? throw NotFound(text, onLine, site) : found;
-    }
-
-    /// <summary>Finds, among calls, the one to rewrite (its argument is the expected expression) or one that already holds
-    /// the value.</summary>
-    /// <param name="text">The source.</param>
-    /// <param name="calls">The calls.</param>
-    /// <param name="site">The call's site.</param>
-    /// <param name="value">The value.</param>
-    /// <param name="refuseSeveral">Whether several calls with the expected expression are refused (on the recorded line)
-    /// rather than not found (in the member search).</param>
-    /// <returns>What was found, and the call.</returns>
-    /// <exception cref="InvalidOperationException">Several calls on the line hold the expected expression.</exception>
-    private static (Finding Finding, InlineCall Call) Locate(string text, List<InlineCall> calls, InlineSnapshotSite site, string value, bool refuseSeveral)
-    {
         var expected = site.ExpectedExpression is null ? null : InlineSnapshotLocator.WithLineFeeds(site.ExpectedExpression);
         var targets = calls.FindAll(call => string.Equals(Argument(text, call), expected, StringComparison.Ordinal));
+        if (targets.Count > 1)
+            throw new InvalidOperationException(Format("Accept mode cannot tell which call to {0} to rewrite at {1}: {2} calls on that line hold the same expected value. Put each call on its own line.", site.MethodName, Where(site), targets.Count));
         if (targets.Count is 1)
             return (Finding.Target, targets[0]);
-        if (targets.Count > 1 && refuseSeveral)
-            throw new InvalidOperationException(Format("Accept mode cannot tell which call to {0} to rewrite at {1}: {2} calls on that line hold the same expected value. Put each call on its own line.", site.MethodName, Where(site), targets.Count));
 
-        var upToDate = calls.Find(call => call.Kind is InlineArgumentKind.Literal
+        var upToDate = calls.FindAll(call => call.Kind is InlineArgumentKind.Literal
             && string.Equals(Argument(text, call), InlineSnapshotLocator.WithLineFeeds(LiteralFor(text, call, value)), StringComparison.Ordinal));
-        return upToDate.Kind is InlineArgumentKind.Literal ? (Finding.UpToDate, upToDate) : (Finding.None, default);
+        if (upToDate.Count is 1)
+            return (Finding.UpToDate, upToDate[0]);
+
+        throw NotFound(text, calls, site);
     }
 
-    /// <summary>Returns the calls in the bodies of the members named like the calling member.</summary>
-    /// <param name="text">The source.</param>
-    /// <param name="tokens">The source's tokens.</param>
-    /// <param name="site">The call's site, with a member name.</param>
-    /// <returns>The calls.</returns>
-    private static List<InlineCall> CallsInMember(string text, IReadOnlyList<CSharpToken> tokens, InlineSnapshotSite site)
+    /// <summary>Returns the lines the call's method name can be on now: the recorded line moved by the rewrites on lines
+    /// above it, up to the line it is on when every rewrite earlier on its own line added lines.</summary>
+    /// <param name="shifts">The rewrites of the run.</param>
+    /// <param name="recordedLine">The recorded line.</param>
+    /// <returns>The first and last line.</returns>
+    private static (int From, int To) LineRange(List<(int Line, int Delta)> shifts, int recordedLine)
     {
-        var calls = new List<InlineCall>();
-        foreach (var (first, last) in InlineSnapshotLocator.FindMemberBodies(text, tokens, site.MemberName!))
-            calls.AddRange(InlineSnapshotLocator.FindCalls(text, tokens, site.MethodName, first, last));
-        return calls;
+        var from = recordedLine;
+        var sameLine = 0;
+        foreach (var (line, delta) in shifts)
+        {
+            if (line < recordedLine)
+                from += delta;
+            else if (line == recordedLine)
+                sameLine += Math.Max(0, delta);
+        }
+
+        return (from, from + sameLine);
     }
 
-    /// <summary>Returns the refusal for a call that was not found: the call holds a third value (one call on the line
-    /// with another literal), or the file changed since the build.</summary>
+    /// <summary>Returns whether a call is inside one of the calling member's bodies, or there are none to check (a
+    /// constructor, a property, top-level statements).</summary>
+    /// <param name="tokens">The source's tokens.</param>
+    /// <param name="bodies">The token ranges of the member's bodies.</param>
+    /// <param name="call">The call.</param>
+    /// <returns><see langword="true"/> when the call can be the member's.</returns>
+    private static bool InBodies(IReadOnlyList<CSharpToken> tokens, List<(int First, int Last)> bodies, InlineCall call)
+        => bodies.Count is 0 || bodies.Exists(body => tokens[body.First].Start <= call.NameStart && call.NameStart < tokens[body.Last].End);
+
+    /// <summary>Returns the refusal for a call that was not found: the call holds a third value (one call where it
+    /// should be, with another literal), or none is there.</summary>
     /// <param name="text">The source.</param>
-    /// <param name="onLine">The calls on the recorded line.</param>
+    /// <param name="calls">The calls where the call should be.</param>
     /// <param name="site">The call's site.</param>
     /// <returns>The exception.</returns>
-    private static InvalidOperationException NotFound(string text, List<InlineCall> onLine, InlineSnapshotSite site)
+    private static InvalidOperationException NotFound(string text, List<InlineCall> calls, InlineSnapshotSite site)
     {
-        if (onLine is [{ Kind: InlineArgumentKind.Literal } only])
+        if (calls is [{ Kind: InlineArgumentKind.Literal } only])
             return new InvalidOperationException(Format("Accept mode cannot rewrite the call to {0} at {1}: the call holds {2} instead, written by another test process (such as the run of another target framework) with a different value. Content that differs per target framework or per [Arguments] row cannot be one inline snapshot: give each value its own call, or use MatchesSnapshot(), which names a baseline per row and can take a name per framework.", site.MethodName, Where(site), FirstLine(Argument(text, only))));
 
-        return new InvalidOperationException(Format("Accept mode cannot find the call to {0} at {1} whose expected value is {2}: the source file changed since the build (edited, or rewritten by another test process, such as the run of another target framework). Rebuild and run with SNAPSHOT_ACCEPT=1 again.", site.MethodName, Where(site), FirstLine(site.ExpectedExpression)));
+        return new InvalidOperationException(Format("Accept mode cannot find the call to {0} at {1} whose expected value is {2}: the source file does not hold it where the build recorded it. Rebuild and run with SNAPSHOT_ACCEPT=1 again.", site.MethodName, Where(site), FirstLine(site.ExpectedExpression)));
     }
 
     /// <summary>Writes the literal for a call: in the indentation of a multi-line raw literal it replaces, otherwise one
@@ -242,22 +343,6 @@ internal static class InlineSnapshotRewriter
         return closing[..closing.IndexOf('"')].ToString();
     }
 
-    /// <summary>Returns the recorded line moved by this process's rewrites of the file above it.</summary>
-    /// <param name="shifts">The rewrites of the file.</param>
-    /// <param name="recordedLine">The recorded line.</param>
-    /// <returns>The line in the file as it is now.</returns>
-    private static int ShiftedLine(List<(int Line, int Delta)> shifts, int recordedLine)
-    {
-        var line = recordedLine;
-        foreach (var (shiftLine, delta) in shifts)
-        {
-            if (shiftLine < recordedLine)
-                line += delta;
-        }
-
-        return line;
-    }
-
     /// <summary>Counts the line breaks of a text, a carriage return and line feed as one.</summary>
     /// <param name="text">The text.</param>
     /// <returns>The number of line breaks.</returns>
@@ -279,6 +364,13 @@ internal static class InlineSnapshotRewriter
     /// <returns>The argument.</returns>
     private static string? Argument(string text, InlineCall call)
         => InlineSnapshotLocator.ArgumentText(text, call) is { } argument ? InlineSnapshotLocator.WithLineFeeds(argument) : null;
+
+    /// <summary>Returns the key of a call for <see cref="ReachedValues"/>: its recorded path, line and expected
+    /// expression.</summary>
+    /// <param name="site">The call's site.</param>
+    /// <returns>The key.</returns>
+    private static string Key(InlineSnapshotSite site)
+        => string.Join('\n', site.FilePath, site.LineNumber.ToString(CultureInfo.InvariantCulture), site.ExpectedExpression ?? "\0");
 
     /// <summary>Returns the first line of an expression, cut at <see cref="ShownExpressionLength"/> characters, for a
     /// refusal; <c>(none)</c> for no argument.</summary>

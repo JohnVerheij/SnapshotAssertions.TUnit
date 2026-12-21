@@ -59,7 +59,7 @@ internal static class InlineLiteralWriter
     {
         for (var i = 0; i < value.Length; i++)
         {
-            if (!IsLineBreakAt(value, i) && (IsInvisible(value[i]) || IsLoneSurrogate(value, i)))
+            if (!IsLineBreakAt(value, i) && (IsInvisible(value[i]) || IsLoneSurrogate(value, i) || IsSupplementaryFormat(value, i)))
                 return true;
         }
 
@@ -96,25 +96,48 @@ internal static class InlineLiteralWriter
     }
 
     /// <summary>Writes a regular literal with escapes for the backslash, the quote, the control characters with a short
-    /// escape, and <c>\uXXXX</c> for every other character an editor could change or hide.</summary>
+    /// escape, <c>\UXXXXXXXX</c> for a supplementary format character, and <c>\uXXXX</c> for every other character an
+    /// editor could change or hide.</summary>
     /// <param name="value">The value.</param>
     /// <returns>The literal.</returns>
     private static string Escaped(string value)
     {
         var builder = new StringBuilder(value.Length + 2).Append('"');
-        for (var i = 0; i < value.Length; i++)
-        {
-            var c = value[i];
-            var shortEscape = ShortEscape(c);
-            if (shortEscape is not null)
-                builder.Append(shortEscape);
-            else if (IsInvisible(c) || IsLoneSurrogate(value, i))
-                builder.Append("\\u").Append(Convert.ToInt32(c).ToString("X4", CultureInfo.InvariantCulture));
-            else
-                builder.Append(c);
-        }
+        var i = 0;
+        while (i < value.Length)
+            i += AppendEscaped(builder, value, i);
 
         return builder.Append('"').ToString();
+    }
+
+    /// <summary>Appends the character (or surrogate pair) at an index, escaped where needed.</summary>
+    /// <param name="builder">The destination.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="index">The index.</param>
+    /// <returns>The number of characters it took: 2 for a supplementary format character, else 1.</returns>
+    private static int AppendEscaped(StringBuilder builder, string value, int index)
+    {
+        var c = value[index];
+        var shortEscape = ShortEscape(c);
+        if (shortEscape is not null)
+        {
+            builder.Append(shortEscape);
+        }
+        else if (IsSupplementaryFormat(value, index))
+        {
+            builder.Append("\\U").Append(char.ConvertToUtf32(value, index).ToString("X8", CultureInfo.InvariantCulture));
+            return 2;
+        }
+        else if (IsInvisible(c) || IsLoneSurrogate(value, index))
+        {
+            builder.Append("\\u").Append(Convert.ToInt32(c).ToString("X4", CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            builder.Append(c);
+        }
+
+        return 1;
     }
 
     /// <summary>Returns the short escape of a character, or <see langword="null"/> when it has none.</summary>
@@ -141,6 +164,16 @@ internal static class InlineLiteralWriter
         => (char.IsControl(c) && c is not '\t')
             || c is '\u2028' or '\u2029'
             || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.Format;
+
+    /// <summary>Returns whether a surrogate pair starts at an index and encodes a format character, such as a tag
+    /// character (U+E0001, U+E0020 to U+E007F).</summary>
+    /// <param name="value">The text.</param>
+    /// <param name="index">The index.</param>
+    /// <returns><see langword="true"/> for a supplementary format character.</returns>
+    private static bool IsSupplementaryFormat(string value, int index)
+        => index + 1 < value.Length
+            && char.IsSurrogatePair(value[index], value[index + 1])
+            && CharUnicodeInfo.GetUnicodeCategory(value, index) is UnicodeCategory.Format;
 
     /// <summary>Returns whether the character at an index is a surrogate that is not part of a pair.</summary>
     /// <param name="value">The text.</param>

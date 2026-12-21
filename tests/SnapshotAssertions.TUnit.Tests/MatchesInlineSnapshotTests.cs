@@ -116,6 +116,34 @@ internal sealed class MatchesInlineSnapshotTests
             .Throws<InvalidOperationException>();
     }
 
+    /// <summary>
+    /// What the compiler records for a real call, in a chain over several lines and with a comment before the argument,
+    /// is what the locator finds in this file: the method name's line, and the argument's text without the comment.
+    /// </summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompilerRecordedSite_IsFoundByTheLocator(CancellationToken ct)
+    {
+        var value = "x";
+        InlineSnapshotAssertion? assertion = null;
+        await Keep(Assert.That(value)
+            .MatchesInlineSnapshot(/* the value */ "x")
+            .WithOptions(SnapshotOptions.Default));
+        var site = assertion!.Site;
+
+        var text = await System.IO.File.ReadAllTextAsync(site.FilePath, ct);
+        if (!CSharpSourceScanner.TryScan(text, out var tokens, out _))
+            throw new InvalidOperationException("This test file cannot be scanned.");
+        var calls = InlineSnapshotLocator.FindCalls(text, tokens, site.MethodName, 0, tokens.Count - 1).FindAll(call => call.Line == site.LineNumber);
+
+        await Assert.That(site.MemberName).IsEqualTo(nameof(CompilerRecordedSite_IsFoundByTheLocator));
+        await Assert.That(site.ExpectedExpression).IsEqualTo("\"x\"");
+        await Assert.That(calls).Count().IsEqualTo(1);
+        await Assert.That(InlineSnapshotLocator.ArgumentText(text, calls[0])).IsEqualTo(site.ExpectedExpression);
+
+        InlineSnapshotAssertion Keep(InlineSnapshotAssertion kept) => assertion = kept;
+    }
+
     /// <summary>A scrubber that returns <see langword="null"/>.</summary>
     private sealed class NullScrubber : SnapshotScrubber
     {

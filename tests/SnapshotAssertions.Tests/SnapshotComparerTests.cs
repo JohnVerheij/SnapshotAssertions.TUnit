@@ -15,7 +15,7 @@ internal sealed class SnapshotComparerTests
 {
     private static readonly string Bom = char.ConvertFromUtf32(0xFEFF);
 
-    /// <summary>Strict default options: byte-for-byte equal strings match.</summary>
+    /// <summary>Default options: byte-for-byte equal strings match.</summary>
     [Test]
     public async Task DefaultOptions_ExactByteMatch_ReturnsTrue(CancellationToken cancellationToken)
     {
@@ -71,7 +71,7 @@ internal sealed class SnapshotComparerTests
         await Assert.That(SnapshotComparer.AreEqual(lhs, rhs, SnapshotOptions.NormalizedLineEndings)).IsTrue();
     }
 
-    /// <summary>Strict default options: differing single character fails the match.</summary>
+    /// <summary>Default options: a differing single character fails the match.</summary>
     [Test]
     public async Task DefaultOptions_DifferingByOneChar_ReturnsFalse(CancellationToken cancellationToken)
     {

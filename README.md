@@ -608,7 +608,7 @@ letter, digit or underscore does not match right after one. With the names `Gen0
 
 Every match becomes the same token, without an index: counters repeat a value by chance, and an indexed token would put
 the number of distinct values into the baseline. Use `IndexedPattern` for values that must stay correlated. The token
-holds no digit, so a second run of the scrubber changes nothing and it composes with the other scrubbers in any order;
+starts with `<`, which no number does, so a second run of the scrubber changes nothing and it composes with the other scrubbers in any order;
 when two scrubbers match the same number (`ts=1746619530000` for `UnixEpochMillis` too), the first in the chain wins. A
 `null` list, name or kind throws an `ArgumentNullException`; an empty list, a name that is empty or holds `=` or a line
 break, and a kind that is empty or holds `<`, `>` or a line break throw an `ArgumentException`.
@@ -890,15 +890,19 @@ How the comparison works:
   string. The argument can be positional or named (`expected:`). A constant or any other expression compares like a
   literal, but accept mode cannot rewrite it (see below).
 - A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
-  file is never read or written.
+  file is never read or written. In accept mode a matching value is checked against the source file too: the call
+  must still hold it, and a call reached with two different values in one run is refused even when one of them
+  matches.
 
 How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the method name
 (`[CallerLineNumber]`), the calling member (`[CallerMemberName]`) and the source text of the argument
-(`[CallerArgumentExpression]`). Accept mode looks for a call to `MatchesInlineSnapshot` on that line, moved by the lines
-that its own earlier rewrites of the file added or removed above it, and tells two calls on one line apart by their
-argument text.
-When the line no longer holds the call, it searches the bodies of the methods and local functions named like the
-calling member. It re-reads the file for each rewrite. The rest of the file keeps every byte, its encoding and its byte
+(`[CallerArgumentExpression]`). Accept mode looks for a call to `MatchesInlineSnapshot` on that line, in the calling
+member, and tells two calls on one line apart by their argument text. Every rewrite of the run is recorded in a journal
+next to the source file's lock file (the line of the call and the lines it added or removed, and a hash of the file
+after it), so every test process of the run moves the recorded line by the rewrites above it, whichever process made
+them. A source file that changed since the build in any other way (edited, or rewritten by an earlier run that this
+build does not include) is refused rather than searched: rebuild and run again. It re-reads the file for each rewrite.
+The rest of the file keeps every byte, its encoding and its byte
 order mark (a source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark), and the
 write goes through a temporary file in the same folder that then replaces the source file.
 
@@ -943,8 +947,9 @@ the file and what to do, when:
 - **The argument is not a string literal or `null`:** an interpolated or concatenated string, a constant, or the
   parameter of a helper method that passes the expected text on. Write a regular, verbatim or raw literal, or leave the
   argument out.
-- **The call is not found:** neither on its line nor in its member, because the file changed since the build (edited,
-  or rewritten by another test process). Rebuild and run with `SNAPSHOT_ACCEPT=1` again.
+- **The file changed since the build,** other than by accept mode in this run (edited after the build, or rewritten by
+  an earlier run that this build does not include), or the call is not where the build recorded it. Rebuild and run
+  with `SNAPSHOT_ACCEPT=1` again.
 - **The call holds another value:** another test process, such as the run of another target framework, wrote a
   different value into it. Content that differs per target framework or per `[Arguments]` row cannot be one inline
   snapshot: give each value its own call, or use `MatchesSnapshot()`, which names a baseline per row and can take a
@@ -1620,7 +1625,7 @@ or package is wired too, because the targets ship under `buildTransitive/`, unle
 This happens only in a test that compares line endings (`LineEndingMode = SnapshotLineEndingMode.Ordinal`); by default
 they are not compared. Before 0.12.0 `Ordinal` was the default.
 
-Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines (every line renders unchanged) because the line-by-line view normalizes line endings away. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
+Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines (every line renders unchanged) because the line-by-line view does not show line endings. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
 
 **Cause:** the baseline was checked out or saved with CRLF line endings (a Windows default), but the test produces LF,
 or the other way round.

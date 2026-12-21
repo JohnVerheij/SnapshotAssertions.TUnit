@@ -139,6 +139,7 @@ internal sealed class InlineAcceptEndToEndTests
     {
         var path = Path.Combine(_directory!, "CallTests.cs");
         await File.WriteAllTextAsync(path, Source, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct);
+        File.SetLastWriteTimeUtc(path, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         return path;
     }
 }

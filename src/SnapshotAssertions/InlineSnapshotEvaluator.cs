@@ -10,11 +10,14 @@ namespace SnapshotAssertions;
 /// <see cref="InlineSnapshotResult"/> into their framework's pass/fail vocabulary.
 /// </summary>
 /// <remarks>
-/// Accept mode finds the call by its method name on the recorded line (moved by this process's own earlier rewrites of
-/// the file), tells calls on one line apart by their expected source text, and otherwise searches the calling member.
+/// Accept mode finds the call by its method name on the recorded line in the calling member, and tells calls on one
+/// line apart by their expected source text.
 /// It rewrites only an absent argument, <see langword="null"/> or a string literal without interpolation, and refuses
 /// with an <see cref="InvalidOperationException"/> what it cannot do safely. Rewrites of one file run one at a time,
-/// within a process and across processes; a call that another process already rewrote with the same value passes.
+/// within a process and across processes, and a journal next to the file's lock file lets every process of the run
+/// move a recorded line by the rewrites above it; a source file that changed since the build in any other way is
+/// refused. A call that another process already rewrote with the same value passes. In accept mode a matching value is
+/// checked against the source file too.
 /// </remarks>
 public static class InlineSnapshotEvaluator
 {
@@ -34,6 +37,8 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="ArgumentOutOfRangeException">The site's line number is below 1, or an option holds a value
     /// outside its enum.</exception>
     /// <exception cref="InvalidOperationException">Accept mode cannot rewrite the call.</exception>
+    /// <exception cref="System.IO.InvalidDataException">In accept mode, the source file is not valid text in its
+    /// encoding.</exception>
     /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the source file was refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -58,6 +63,8 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="ArgumentOutOfRangeException">The site's line number is below 1, or an option holds a value
     /// outside its enum.</exception>
     /// <exception cref="InvalidOperationException">Accept mode cannot rewrite the call.</exception>
+    /// <exception cref="System.IO.InvalidDataException">In accept mode, the source file is not valid text in its
+    /// encoding.</exception>
     /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the source file was refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -70,12 +77,15 @@ public static class InlineSnapshotEvaluator
         ThrowIfInvalid(site, options);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (site.Expected is not null && SnapshotComparer.AreEqual(actualContent, site.Expected, options))
+        var matched = site.Expected is not null && SnapshotComparer.AreEqual(actualContent, site.Expected, options);
+        if (matched && !acceptMode)
             return InlineSnapshotResult.Matched(site);
 
+        // In accept mode a matching value is checked too: the call must still hold it (another test process may have
+        // written a different one), and a call reached with two values in one run is refused either way.
         var written = SnapshotComparer.NormalizeForWrite(actualContent, options);
         if (acceptMode)
-            return await InlineSnapshotRewriter.AcceptAsync(site, written, options, AppContext.BaseDirectory, cancellationToken).ConfigureAwait(false);
+            return await InlineSnapshotRewriter.AcceptAsync(site, written, options, matched, AppContext.BaseDirectory, InlineSnapshotRewriter.BuildTimeUtc, cancellationToken).ConfigureAwait(false);
 
         return site.Expected is null
             ? InlineSnapshotResult.NoExpectedValue(site, written)

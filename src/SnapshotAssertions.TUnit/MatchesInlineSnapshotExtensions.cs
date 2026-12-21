@@ -19,8 +19,9 @@ public static class MatchesInlineSnapshotExtensions
     /// </summary>
     /// <remarks>
     /// Line endings are not compared, so a source file checked out with CRLF matches; the final line break counts, as for
-    /// file snapshots. Accept mode writes a one-line value as a regular literal, several lines as a raw literal indented
-    /// under the call, and a value with characters an editor could change or hide as one escaped literal. It rewrites
+    /// file snapshots. Accept mode writes a one-line value as a regular literal (a raw literal when it holds a quote or
+    /// backslash), several lines as a raw literal indented under the call, and a value with characters an editor could
+    /// change or hide as one escaped literal. It rewrites
     /// only an absent argument, <see langword="null"/> or a string literal (regular, verbatim or raw, not interpolated or
     /// concatenated), and refuses with an <see cref="InvalidOperationException"/> what it cannot do safely: two calls on
     /// one line with the same value, one call reached with two different values in one run, or a source file that

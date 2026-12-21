@@ -6,7 +6,7 @@ using SnapshotAssertions;
 namespace SnapshotAssertions.Tests;
 
 /// <summary>
-/// Pins the strict-default behavior of <see cref="SnapshotOptions"/> and the
+/// Pins the defaults of <see cref="SnapshotOptions"/> and the
 /// <see cref="SnapshotOptions.NormalizedLineEndings"/> preset. Both are part of the
 /// stable surface; tests fail if either drifts.
 /// </summary>
