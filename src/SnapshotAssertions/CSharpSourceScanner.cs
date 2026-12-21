@@ -216,13 +216,18 @@ internal sealed class CSharpSourceScanner
         return (dollars, verbatim);
     }
 
-    /// <summary>Skips a string literal from its opening quotes, by its form.</summary>
+    /// <summary>Skips a string literal from its opening quotes, by its form. A verbatim literal is never raw: quotes
+    /// after its opening quote are doubled quotes in its text.</summary>
     /// <param name="quotes">The run of quotes that opens it.</param>
     /// <param name="dollars">The number of <c>$</c> before it.</param>
     /// <param name="verbatim">Whether an <c>@</c> was before it.</param>
     /// <returns>What is wrong, or <see langword="null"/>.</returns>
     private string? SkipBody(int quotes, int dollars, bool verbatim)
     {
+        if (dollars > 0 && (verbatim || quotes < 2))
+            return SkipInterpolated(verbatim);
+        if (verbatim)
+            return SkipVerbatim();
         if (quotes >= 3)
             return SkipRaw(quotes, dollars);
         if (quotes is 2)
@@ -231,9 +236,7 @@ internal sealed class CSharpSourceScanner
             return null;
         }
 
-        if (dollars > 0)
-            return SkipInterpolated(verbatim);
-        return verbatim ? SkipVerbatim() : SkipRegular();
+        return SkipRegular();
     }
 
     /// <summary>Skips a regular string literal from its opening quote.</summary>
