@@ -95,6 +95,7 @@ internal sealed class InlineSnapshotLocatorTests
                 void T() { A(); }
                 int T(int x) => B(x);
                 void T<U>(U u) where U : class { D(); }
+                string T(long l) => F(() => { var q = "e"; return q; }).G();
                 void Other() { T(); var c = new T(1) { }; if (T(2)) { E(); } }
                 abstract void T(string s);
             }
@@ -104,7 +105,7 @@ internal sealed class InlineSnapshotLocatorTests
         var bodies = InlineSnapshotLocator.FindMemberBodies(text, tokens, "T");
 
         var bodyTexts = bodies.Select(b => text[tokens[b.First].Start..tokens[b.Last].End]).ToList();
-        await Assert.That(bodyTexts).IsEquivalentTo(["{ A(); }", "=> B(x);", "{ D(); }"]);
+        await Assert.That(bodyTexts).IsEquivalentTo(["{ A(); }", "=> B(x);", "{ D(); }", "=> F(() => { var q = \"e\"; return q; }).G();"]);
     }
 
     /// <summary>A body that is not closed ends at the last token.</summary>

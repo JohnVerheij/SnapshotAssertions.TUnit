@@ -419,7 +419,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct)).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("does not hold it where the build recorded it");
+        await Assert.That(exception!.Message).Contains("is in a form accept mode cannot read");
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Assert.That(x).M(\"old\");");
     }
 
@@ -671,21 +671,51 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("// inserted\n        Assert.That(a).M(\"A-VALUE\");\n        Assert.That(b).M();"));
     }
 
-    /// <summary>A call that one process passed with its compiled value is not rewritten by another process with a
-    /// different value: the run cannot end with both passing on different values.</summary>
+    /// <summary>A limitation, pinned: when the process whose value matches the literal runs first, a second process with a
+    /// different value still writes it (a matching value is checked, not recorded). The next run without accept mode
+    /// fails for the first one. The other order is refused (<see cref="Accept_MatchedButFileHoldsAnotherValue_Refused"/>).</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Accept_PassedByAnotherProcess_NotRewritten(CancellationToken ct)
+    public async Task Accept_MatchedInOneProcessThenWrittenInAnother_Writes(CancellationToken ct)
     {
         var path = await SourceAsync(Method_("Assert.That(x).M(\"a\");"), ct);
 
         var passed = await InlineSnapshotEvaluator.EvaluateAsync("a", Site(path, 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
-        var exception = await Assert.That(async () => await InlineSnapshotEvaluator.EvaluateAsync("b", Site(Elsewhere(path), 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct))
-            .Throws<InvalidOperationException>();
+        var written = await InlineSnapshotEvaluator.EvaluateAsync("b", Site(Elsewhere(path), 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
 
         await Assert.That(passed.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
-        await Assert.That(exception!.Message).Contains("another test process of this build (such as the run of another target framework, or an earlier accepting run without a rebuild) passed it with its current value");
-        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"a\")");
+        await Assert.That(written.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"b\")");
+    }
+
+    /// <summary>A matching value passes when the copy of the compiled text is damaged (not even valid text): the file
+    /// cannot be checked, so it is not.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_MatchedWithADamagedCompiledCopy_Matches(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"a\");\n        Assert.That(y).M(\"b\");"), ct);
+        await AcceptAsync("c", path, 6, "\"b\"", ct);
+        await File.WriteAllBytesAsync(JournalBase(path), [0xFF, 0xFE, 0xFF], ct);
+
+        var result = await InlineSnapshotEvaluator.EvaluateAsync("a", Site(Elsewhere(path), 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+    }
+
+    /// <summary>Calls of two methods with the same recorded line and expected text are different calls: each is
+    /// rewritten, and neither counts as the other reached with a second value.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_TwoMethodsOnOneLine_KeptApart(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"a\"); Assert.That(y).N(\"a\");"), ct);
+
+        await AcceptAsync("b", path, 5, "\"a\"", ct);
+        var other = await InlineSnapshotEvaluator.EvaluateAsync("c", Site(path, 5, "\"a\"", expected: null) with { MethodName = "N" }, SnapshotOptions.Default, acceptMode: true, ct);
+
+        await Assert.That(other.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(x).M(\"b\"); Assert.That(y).N(\"c\");"));
     }
 
     /// <summary>After a rebuild of the rewritten file, a journal of the earlier build is not used: the next rewrite works
@@ -768,8 +798,8 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(checksums["b.cs"].State).IsEqualTo(RecordedChecksumState.Conflicting);
     }
 
-    /// <summary>A journal file round-trips with its copy of the compiled text; a missing, foreign or damaged one, or one
-    /// cut short, reads as none.</summary>
+    /// <summary>A journal file round-trips, its copy of the compiled text is written once, and a missing, foreign or
+    /// damaged journal, or one cut short, reads as none.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Journal_ReadAndWrite(CancellationToken ct)
@@ -777,31 +807,27 @@ internal sealed class InlineSnapshotEvaluatorTests
         var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
         var path = Path.Combine(folder, "a.journal");
         var journal = new InlineRewriteJournal("BASE", "NOW", isNew: true);
-        journal.Kept.Add(7);
-        journal.Kept.Add(0);
-        await journal.WriteAsync(path, [1, 2, 3], ct);
+        await journal.WriteBaseAsync(path, [1, 2, 3], ct);
+        await journal.WriteBaseAsync(path, [9, 9], ct);
         journal.Checksum = "LATER";
-        await journal.WriteAsync(path, [9, 9], ct);
+        await journal.WriteAsync(path, ct);
 
         var read = await InlineRewriteJournal.ReadAsync(path, ct);
         await Assert.That(read!.BaseChecksum).IsEqualTo("BASE");
         await Assert.That(read.Checksum).IsEqualTo("LATER");
-        await Assert.That(read.Kept).IsEquivalentTo([0, 7]);
         await Assert.That(read.IsNew).IsFalse();
         await Assert.That(await File.ReadAllBytesAsync(InlineRewriteJournal.BasePath(path), ct)).IsEquivalentTo(new byte[] { 1, 2, 3 });
 
         await Assert.That(await InlineRewriteJournal.ReadAsync(Path.Combine(folder, "missing.journal"), ct)).IsNull();
-        const string header = "SnapshotAssertions inline rewrite journal 3\n";
+        const string header = "SnapshotAssertions inline rewrite journal 4\n";
         foreach (var damaged in new[]
         {
-            "SnapshotAssertions inline rewrite journal 2\nbase A\nchecksum B\n",
+            "SnapshotAssertions inline rewrite journal 3\nbase A\nchecksum B\n",
             header + "base A\n",
             header + "origin A\nchecksum B\n",
-            header + "base A\nkeep 5\n",
+            header + "base A\nkeep 5\nchecksum B\n",
             header + "base A\nchecksum \n",
-            header + "base A\nkeep x\nchecksum B\n",
-            header + "base A\nkeep -1\nchecksum B\n",
-            header + "base A\nshift 5 3\nchecksum B\n",
+            header + "base A\nsum B\n",
         })
         {
             await File.WriteAllTextAsync(path, damaged, ct);
@@ -871,7 +897,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         var journalPath = JournalBase(path)[..^".base".Length];
         var journal = (await InlineRewriteJournal.ReadAsync(journalPath, ct))!;
         journal.Checksum = CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(path, ct));
-        await journal.WriteAsync(journalPath, [], ct);
+        await journal.WriteAsync(journalPath, ct);
 
         var exception = await Assert.That(async () => await AcceptAsync("b", path, 6, null, ct)).Throws<InvalidOperationException>();
 
@@ -972,7 +998,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct, member: "Other")).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("cannot find the call to M at").And.Contains("whose expected value is \"old\": the compiled text does not hold it where the build recorded it");
+        await Assert.That(exception!.Message).Contains("cannot find the call to M at").And.Contains("whose expected value is \"old\": the call is in a form accept mode cannot read");
     }
 
     /// <summary>An expected expression shown in a refusal is cut to its first line and sixty characters.</summary>
@@ -1003,7 +1029,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         var exception = await Assert.That(async () => await AcceptAsync("new", path, 5, "\"old\"", ct)).Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("does not hold it where the build recorded it");
+        await Assert.That(exception!.Message).Contains("is in a form accept mode cannot read");
     }
 
     /// <summary>A call on a last line without a line break gets line feeds in a multi-line literal.</summary>

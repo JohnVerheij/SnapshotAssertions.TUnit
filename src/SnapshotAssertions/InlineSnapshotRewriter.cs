@@ -30,8 +30,18 @@ internal static class InlineSnapshotRewriter
     /// <summary>The message for a source file that is not valid text in its encoding.</summary>
     private const string InvalidTextMessage = "The source file '{0}' is not valid {1} text, so accept mode cannot rewrite its inline snapshot. A source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.";
 
-    /// <summary>Per call (recorded path, line and expected expression, compared ordinally): the value it was reached
-    /// with in accept mode.</summary>
+    /// <summary>The refusal for a file no PDB records.</summary>
+    private const string NoChecksumMessage = "Accept mode cannot rewrite the inline snapshot at {0}: no PDB in the test assembly's folder records a checksum for the source file (DebugType none, a Windows PDB, a native or single-file test host, or a PDB that could not be read), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs a portable PDB (DebugType portable or embedded, the default).";
+
+    /// <summary>The refusals for a file the PDBs record without a usable checksum.</summary>
+    private static readonly Dictionary<RecordedChecksumState, string> UnusableChecksumMessages = new()
+    {
+        [RecordedChecksumState.OtherAlgorithm] = "Accept mode cannot rewrite the inline snapshot at {0}: the test assembly's PDB records the source file's checksum with another algorithm than SHA-256 (ChecksumAlgorithm), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs SHA-256, the default.",
+        [RecordedChecksumState.Conflicting] = "Accept mode cannot rewrite the inline snapshot at {0}: two PDBs in the test assembly's folder record different checksums for the source file (such as a stale PDB of an older build), so accept mode cannot tell which text this build compiled. Rebuild (a clean build removes stale files) and run again.",
+    };
+
+    /// <summary>Per call (method name, recorded path, line and expected expression, compared ordinally): the value it was
+    /// reached with in accept mode.</summary>
     private static readonly ConcurrentDictionary<string, string> ReachedValues = new(StringComparer.Ordinal);
 
     /// <summary>What locating a call found.</summary>
@@ -162,51 +172,32 @@ internal static class InlineSnapshotRewriter
 
         var located = Locate(state, fullPath, site, value);
         if (matched)
-            return await KeepAsync(site, value, located, state, cancellationToken).ConfigureAwait(false);
+        {
+            // A matching value is checked, not recorded: a call that another process gave a different value is refused;
+            // one that cannot be found or told apart is not checked.
+            return located.ThirdValue
+                ? throw new InvalidOperationException(located.Problem)
+                : Remember(site, value, InlineSnapshotResult.Matched(site));
+        }
+
         if (located.Problem is not null)
             throw new InvalidOperationException(located.Problem);
         if (located.Finding is Finding.Target)
-            await WriteAsync(site, value, located, state, cancellationToken).ConfigureAwait(false);
+            await WriteAsync(value, located, state, cancellationToken).ConfigureAwait(false);
 
         return Remember(site, value, InlineSnapshotResult.Accepted(site));
     }
 
-    /// <summary>
-    /// Records that a call passed with its compiled value, so that no process of this build rewrites it with another
-    /// one. A call that holds a third value is refused; one that cannot be found or told apart is not checked.
-    /// </summary>
-    /// <param name="site">The call.</param>
-    /// <param name="value">The value.</param>
-    /// <param name="located">What locating found.</param>
-    /// <param name="state">The source file and its journal.</param>
-    /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A matched result.</returns>
-    /// <exception cref="InvalidOperationException">The call holds a value another process wrote.</exception>
-    private static async Task<InlineSnapshotResult> KeepAsync(
-        InlineSnapshotSite site, string value, Located located, TrustedState state, CancellationToken cancellationToken)
-    {
-        if (located.ThirdValue)
-            throw new InvalidOperationException(located.Problem);
-        if (located.Finding is not Finding.None && state.Journal.Kept.Add(located.Place))
-            await state.Journal.WriteAsync(state.JournalFile, state.CompiledBytes, cancellationToken).ConfigureAwait(false);
-
-        return Remember(site, value, InlineSnapshotResult.Matched(site));
-    }
-
-    /// <summary>Writes the value into the call, unless another process passed the call with its compiled value, and
-    /// records the rewrite in the journal.</summary>
-    /// <param name="site">The call.</param>
+    /// <summary>Writes the value into the call and records the rewrite in the journal: for a new journal the copy of the
+    /// compiled text first, then the file, then the journal.</summary>
     /// <param name="value">The value.</param>
     /// <param name="located">The call and its place.</param>
     /// <param name="state">The source file and its journal.</param>
     /// <param name="cancellationToken">A token to cancel the source write.</param>
     /// <returns>A task that completes when the file and the journal are written.</returns>
-    /// <exception cref="InvalidOperationException">Another process passed the call with its compiled value.</exception>
-    private static async Task WriteAsync(InlineSnapshotSite site, string value, Located located, TrustedState state, CancellationToken cancellationToken)
+    private static async Task WriteAsync(string value, Located located, TrustedState state, CancellationToken cancellationToken)
     {
-        if (state.Journal.Kept.Contains(located.Place))
-            throw new InvalidOperationException(Format("Accept mode cannot rewrite the call to {0} at {1}: another test process of this build (such as the run of another target framework, or an earlier accepting run without a rebuild) passed it with its current value. Content that differs per target framework or per [Arguments] row cannot be one inline snapshot: give each value its own call, or use MatchesSnapshot(), which names a baseline per row and can take a name per framework. After a change of the expected value, rebuild and run again.", site.MethodName, Where(site)));
-
+        await state.Journal.WriteBaseAsync(state.JournalFile, state.CompiledBytes, cancellationToken).ConfigureAwait(false);
         var document = state.Document;
         var call = located.Call;
         var literal = LiteralFor(document.Text, call, value);
@@ -216,7 +207,7 @@ internal static class InlineSnapshotRewriter
         // The source file is written: the journal must follow it, whatever the test's token says now, or the file would
         // be refused for the rest of the run.
         state.Journal.Checksum = CompiledSourceChecksums.Of(bytes);
-        await state.Journal.WriteAsync(state.JournalFile, state.CompiledBytes, CancellationToken.None).ConfigureAwait(false);
+        await state.Journal.WriteAsync(state.JournalFile, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -265,13 +256,13 @@ internal static class InlineSnapshotRewriter
     private static async Task<(TrustedState? State, string? Message)> FromJournalAsync(DocumentText document, string compiled, string journalPath, CancellationToken cancellationToken)
     {
         var current = CompiledSourceChecksums.Of(document.Bytes);
+        if (string.Equals(current, compiled, StringComparison.Ordinal))
+            return (new TrustedState(document, document.Text, document.Bytes, new InlineRewriteJournal(compiled, current, isNew: true), journalPath), null);
+
         var journal = await InlineRewriteJournal.ReadAsync(journalPath, cancellationToken).ConfigureAwait(false);
         var described = journal is not null
             && string.Equals(journal.BaseChecksum, compiled, StringComparison.Ordinal)
             && string.Equals(journal.Checksum, current, StringComparison.Ordinal);
-        if (string.Equals(current, compiled, StringComparison.Ordinal))
-            return (new TrustedState(document, document.Text, document.Bytes, described ? journal! : new InlineRewriteJournal(compiled, current, isNew: true), journalPath), null);
-
         var compiledText = described ? await CompiledCopyAsync(journalPath, compiled, cancellationToken).ConfigureAwait(false) : null;
         return compiledText is null
             ? (null, "Accept mode cannot rewrite the inline snapshot at {0}: the source file is not the text this build compiled (its checksum in the test assembly's PDB differs), nor that text as accept mode rewrote it for this build. Rebuild and run with SNAPSHOT_ACCEPT=1 again.")
@@ -290,8 +281,10 @@ internal static class InlineSnapshotRewriter
         if (!File.Exists(basePath))
             return null;
 
-        var copy = await DocumentText.ReadAsync(basePath, cancellationToken, InvalidTextMessage).ConfigureAwait(false);
-        return string.Equals(CompiledSourceChecksums.Of(copy.Bytes), compiled, StringComparison.Ordinal) ? copy : null;
+        var bytes = await BaselineReader.ReadAllBytesSharedAsync(basePath, cancellationToken).ConfigureAwait(false);
+        return string.Equals(CompiledSourceChecksums.Of(bytes), compiled, StringComparison.Ordinal)
+            ? DocumentText.Decode(bytes, basePath, InvalidTextMessage)
+            : null;
     }
 
     /// <summary>Returns the refusal for a file without a usable compiled checksum.</summary>
@@ -299,16 +292,6 @@ internal static class InlineSnapshotRewriter
     /// <returns>No state, and the refusal.</returns>
     private static (TrustedState? State, string? Message) Untrusted(RecordedChecksum? recorded)
         => (null, recorded is { } unusable ? UnusableChecksumMessages[unusable.State] : NoChecksumMessage);
-
-    /// <summary>The refusal for a file no PDB records.</summary>
-    private const string NoChecksumMessage = "Accept mode cannot rewrite the inline snapshot at {0}: no PDB in the test assembly's folder records a checksum for the source file (DebugType none, a Windows PDB, or a native or single-file test host), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs a portable PDB (DebugType portable or embedded, the default).";
-
-    /// <summary>The refusals for a file the PDBs record without a usable checksum.</summary>
-    private static readonly Dictionary<RecordedChecksumState, string> UnusableChecksumMessages = new()
-    {
-        [RecordedChecksumState.OtherAlgorithm] = "Accept mode cannot rewrite the inline snapshot at {0}: the test assembly's PDB records the source file's checksum with another algorithm than SHA-256 (ChecksumAlgorithm), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs SHA-256, the default.",
-        [RecordedChecksumState.Conflicting] = "Accept mode cannot rewrite the inline snapshot at {0}: two PDBs in the test assembly's folder record different checksums for the source file (such as a stale PDB of an older build), so accept mode cannot tell which text this build compiled. Rebuild (a clean build removes stale files) and run again.",
-    };
 
     /// <summary>Returns the path of a source file's journal: next to its lock file, named after a hash of the exact full
     /// path, so that paths that differ only in case (different files on a case-sensitive file system) have their own.</summary>
@@ -340,7 +323,7 @@ internal static class InlineSnapshotRewriter
         if (places.Count > 1)
             return Located.Refused(Format("Accept mode cannot tell which call to {0} to rewrite at {1}: {2} calls on that line hold the same expected value. Put each call on its own line.", site.MethodName, Where(site), places.Count));
         if (places.Count is 0 || calls.Count != compiledCalls.Count)
-            return Located.Refused(Format("Accept mode cannot find the call to {0} at {1} whose expected value is {2}: the compiled text does not hold it where the build recorded it. Rebuild and run with SNAPSHOT_ACCEPT=1 again.", site.MethodName, Where(site), FirstLine(site.ExpectedExpression)));
+            return Located.Refused(Format("Accept mode cannot find the call to {0} at {1} whose expected value is {2}: the call is in a form accept mode cannot read (such as the method called as a static method, or a member body the scanner cannot follow). Write the expected value by hand.", site.MethodName, Where(site), FirstLine(site.ExpectedExpression)));
 
         return Judge(state.Document.Text, calls[places[0]], places[0], site, value, expected);
     }
@@ -384,7 +367,7 @@ internal static class InlineSnapshotRewriter
         if (call.Kind is InlineArgumentKind.Literal && string.Equals(argument, InlineSnapshotLocator.WithLineFeeds(LiteralFor(text, call, value)), StringComparison.Ordinal))
             return new Located(Finding.UpToDate, call, place, Problem: null, ThirdValue: false);
 
-        var message = Format("Accept mode cannot rewrite the call to {0} at {1}: the call holds {2} instead, written by another test process of this build (such as the run of another target framework, or an earlier accepting run without a rebuild) with a different value. Content that differs per target framework or per [Arguments] row cannot be one inline snapshot: give each value its own call, or use MatchesSnapshot(), which names a baseline per row and can take a name per framework. If an earlier run wrote it, rebuild and run again.", site.MethodName, Where(site), FirstLine(argument));
+        var message = Format("Accept mode cannot rewrite the call to {0} at {1}: the call holds {2} instead, written by another test process of this build (such as the run of another target framework, or an earlier accepting run without a rebuild) with a different value. Content that differs per target framework or per [Arguments] row cannot be one inline snapshot: give each value its own call, or use MatchesSnapshot(), which names a baseline per row and can take a name per framework. If an earlier accepting run wrote it, rebuild and run again.", site.MethodName, Where(site), FirstLine(argument));
         return new Located(Finding.None, call, place, message, ThirdValue: true);
     }
 
@@ -487,12 +470,12 @@ internal static class InlineSnapshotRewriter
     private static string? Argument(string text, InlineCall call)
         => InlineSnapshotLocator.ArgumentText(text, call) is { } argument ? InlineSnapshotLocator.WithLineFeeds(argument) : null;
 
-    /// <summary>Returns the key of a call for <see cref="ReachedValues"/>: its recorded path, line and expected
-    /// expression.</summary>
+    /// <summary>Returns the key of a call for <see cref="ReachedValues"/>: its method name, recorded path, line and
+    /// expected expression.</summary>
     /// <param name="site">The call's site.</param>
     /// <returns>The key.</returns>
     private static string Key(InlineSnapshotSite site)
-        => string.Join('\n', site.FilePath, site.LineNumber.ToString(CultureInfo.InvariantCulture), site.ExpectedExpression ?? "\0");
+        => string.Join('\n', site.MethodName, site.FilePath, site.LineNumber.ToString(CultureInfo.InvariantCulture), site.ExpectedExpression ?? "\0");
 
     /// <summary>Returns the first line of an expression, cut at <see cref="ShownExpressionLength"/> characters, for a
     /// refusal; <c>(none)</c> for no argument.</summary>

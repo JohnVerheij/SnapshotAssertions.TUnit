@@ -891,9 +891,8 @@ How the comparison works:
   literal, but accept mode cannot rewrite it (see below).
 - A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
   file is never read or written. In accept mode a matching value is checked against the source file too, when the file
-  is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it, and no other
-  test process of the run may rewrite it with a different value. A call reached with two different values in one run is
-  refused even when one of them matches.
+  is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it. A call reached
+  with two different values in one process is refused even when one of them matches.
 
 How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the method name
 (`[CallerLineNumber]`), the calling member (`[CallerMemberName]`) and the source text of the argument
@@ -901,7 +900,7 @@ How accept mode finds the call: the compiler records the source file (`[CallerFi
 member, and tells two calls on one line apart by their argument text. That line and that text belong to the text the
 build compiled, so accept mode first checks that the file is that text: the compiler records a SHA-256 checksum of every
 source file in the test assembly's PDB, and accept mode compares the file's bytes with it. It finds the call there,
-counts its place among the calls of `MatchesInlineSnapshot` in the file, and takes the call at that place in the file
+counts its place among the calls of `MatchesInlineSnapshot` in the compiled text, and takes the call at that place in the file
 as it is now: a rewrite changes an argument, never the number or the order of the calls. Rewrites by every test process
 of the same build are recorded in a journal next to the source file's lock file (the checksum of the compiled text, the
 checksum of the file after the last rewrite, and the calls a process passed with their compiled value), with a copy of
@@ -954,14 +953,15 @@ the file and what to do, when:
   parameter of a helper method that passes the expected text on. Write a regular, verbatim or raw literal, or leave the
   argument out.
 - **The file is not the text the build compiled,** nor that text as accept mode rewrote it (edited after the build, or
-  a build of an older text), or the call is not where the build recorded it. Rebuild and run with `SNAPSHOT_ACCEPT=1`
-  again. Without a compiled checksum (no portable PDB) accept mode cannot tell, and refuses too.
-- **Another test process passed the call with its current value** in this run, and this one has a different value:
-  content that differs per target framework cannot be one inline snapshot.
+  a build of an older text). Rebuild and run with `SNAPSHOT_ACCEPT=1` again. Without a usable compiled checksum (no
+  portable PDB, SHA-1, or two PDBs that disagree) accept mode cannot tell, and refuses too, naming the reason.
+- **The call is in a form accept mode cannot read,** such as the method called as a static method
+  (`MatchesInlineSnapshotExtensions.MatchesInlineSnapshot(source, "...")`): write the expected value by hand.
 - **The call holds another value:** another test process of this build, such as the run of another target framework,
-  or an earlier accepting run without a rebuild, wrote a different value into it, or passed it with its compiled value. Content that differs per target framework or per `[Arguments]` row cannot be one inline
-  snapshot: give each value its own call, or use `MatchesSnapshot()`, which names a baseline per row and can take a
-  name per framework.
+  or an earlier accepting run without a rebuild, wrote a different value into it. Content that differs per target
+  framework or per `[Arguments]` row cannot be one inline snapshot: give each value its own call, or use
+  `MatchesSnapshot()`, which names a baseline per row and can take a name per framework. When an earlier accepting run
+  wrote it, rebuild and run again.
 - **Two calls on the line hold the same expected value:** put each call on its own line.
 - **One call is reached with two different values in one run:** a test with several `[Arguments]` rows, a loop, or a
   helper shared by tests. An inline snapshot holds one value: give each value its own call, or use `MatchesSnapshot()`.
@@ -987,7 +987,9 @@ these checks runs: a call reached with two different values simply fails for the
 - **No helper methods.** A method of your own that takes the expected text and passes it to `MatchesInlineSnapshot`
   compares, but accept mode cannot rewrite it: the argument at the call is a parameter, not a literal.
 - **One value per call.** A row, loop iteration or target framework with a value of its own needs a call or a baseline
-  file of its own.
+  file of its own. Accept mode refuses most such cases in the run, but when the target framework whose value matches
+  the literal runs before the one with another value, that one writes its value and both pass; the next run without
+  accept mode then fails for the first.
 - **Save before accepting.** Accept mode rewrites the test file on disk. Save the files open in your editor before an
   accepting run, and let the editor reload them afterwards: an editor that saves an older copy over the file undoes
   the rewrite, and a file edited after the build is refused until the next build.
@@ -1690,22 +1692,21 @@ This shouldn't happen: accept-mode is refused while `CI` or `TF_BUILD` is `1`, `
   with explicit values (`SNAPSHOT_ACCEPT`, `CI`, `TF_BUILD`, `SNAPSHOT_ACCEPT_IN_CI`) is the deterministic test
   surface; the no-arg overload reads the live environment.
 
-### Accept mode cannot find the call to `MatchesInlineSnapshot`
+### Accept mode refuses to rewrite an inline snapshot
 
-Symptom: an accepting run throws `InvalidOperationException: Accept mode cannot find the call to MatchesInlineSnapshot
-at <file>:<line> whose expected value is ...: the source file changed since the build`.
+Symptom: an accepting run throws `InvalidOperationException: Accept mode cannot rewrite the inline snapshot at
+<file>:<line>: the source file is not the text this build compiled ...`.
 
-**Cause:** the test binary was built from an older version of the file. The call is looked up by the line and the
-argument text the compiler recorded, so an edit after the build (yours, or an editor that saved an older copy over a
-rewrite) can move or change it beyond what the member search finds.
+**Cause:** the test binary was built from another version of the file: you (or an editor that saved an older copy over a
+rewrite) changed it after the build, or the build is older than the file. The line and the argument text the compiler
+recorded belong to the compiled text, so accept mode rewrites only that text.
 
 **Fix:** save the open files, rebuild, and run with `SNAPSHOT_ACCEPT=1` again. `dotnet test` without `--no-build`
 rebuilds first.
 
 When the message says instead that the call holds another value, written by another test process, the two target
-frameworks (or the `[Arguments]` rows that run in both) produced different values for one call. Give each value its own
-call, or use `MatchesSnapshot()` with a baseline per row or a name per framework; see
-[What accept mode refuses](#what-accept-mode-refuses).
+frameworks (or the `[Arguments]` rows that run in both) produced different values for one call; when it says the call
+is in a form accept mode cannot read, write the value by hand. See [What accept mode refuses](#what-accept-mode-refuses).
 
 ## Design notes
 

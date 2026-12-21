@@ -54,8 +54,16 @@ internal sealed class DocumentText
     /// <returns>The document.</returns>
     /// <exception cref="InvalidDataException">The document is not valid text in its encoding.</exception>
     internal static async Task<DocumentText> ReadAsync(string path, CancellationToken cancellationToken, string? invalidTextMessage = null)
+        => Decode(await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false), path, invalidTextMessage);
+
+    /// <summary>Decodes a document's bytes as <see cref="ReadAsync"/> reads them.</summary>
+    /// <param name="bytes">The bytes.</param>
+    /// <param name="path">The full path they were read from.</param>
+    /// <param name="invalidTextMessage">The message for text that is not valid, as for <see cref="ReadAsync"/>.</param>
+    /// <returns>The document.</returns>
+    /// <exception cref="InvalidDataException">The bytes are not valid text in their encoding.</exception>
+    internal static DocumentText Decode(byte[] bytes, string path, string? invalidTextMessage = null)
     {
-        var bytes = await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false);
         var (encoding, markLength) = BaselineReader.Detect(bytes);
         var body = bytes.AsSpan(markLength);
         var text = encoding.GetString(body);

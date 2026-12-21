@@ -177,10 +177,30 @@ internal static class InlineSnapshotLocator
         if (!IsArrow(text, tokens, i))
             return null;
 
-        var end = i + 2;
-        while (end < tokens.Count && !IsPunctuation(text, tokens[end], ';'))
-            end++;
-        return (i, Math.Min(end, tokens.Count - 1));
+        return (i, ExpressionEnd(text, tokens, i + 2));
+    }
+
+    /// <summary>Returns the index of the semicolon that ends an expression body: the first one outside brackets, so that a
+    /// lambda with a block body inside the expression does not end it.</summary>
+    /// <param name="text">The source.</param>
+    /// <param name="tokens">The source's tokens.</param>
+    /// <param name="start">The index of the expression's first token.</param>
+    /// <returns>The index of the semicolon, or the last token when there is none.</returns>
+    private static int ExpressionEnd(string text, IReadOnlyList<CSharpToken> tokens, int start)
+    {
+        var depth = 0;
+        for (var i = start; i < tokens.Count; i++)
+        {
+            if (tokens[i].Kind is not CSharpTokenKind.Punctuation)
+                continue;
+
+            var c = text[tokens[i].Start];
+            if (c is ';' && depth <= 0)
+                return i;
+            depth += CSharpSourceScanner.DepthChange(c);
+        }
+
+        return tokens.Count - 1;
     }
 
     /// <summary>Skips a declaration's constraints (<c>where ...</c>) to the token that starts its body or ends it.</summary>
