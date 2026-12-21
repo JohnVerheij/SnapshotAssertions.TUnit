@@ -83,7 +83,7 @@ public static class InlineSnapshotEvaluator
             return InlineSnapshotResult.Matched(site);
 
         // In accept mode a matching value is checked too: the call must still hold it (another test process may have
-        // written a different one), and a call reached with two values in one run is refused either way.
+        // written a different one), and a call reached with two values in one test process is refused either way.
         var written = SnapshotComparer.NormalizeForWrite(actualContent, options);
         if (acceptMode)
             return await InlineSnapshotRewriter.AcceptAsync(site, written, options, matched, AppContext.BaseDirectory, cancellationToken).ConfigureAwait(false);

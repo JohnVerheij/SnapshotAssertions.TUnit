@@ -435,7 +435,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         var exception = await Assert.That(async () => await AcceptAsync("other", path, 5, "\"old\"", ct)).Throws<InvalidOperationException>();
 
         await Assert.That(again.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
-        await Assert.That(exception!.Message).Contains("was reached with two different values in this run");
+        await Assert.That(exception!.Message).Contains("was reached with two different values in this test process");
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"new\")");
     }
 
@@ -525,7 +525,7 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         await Assert.That(matched.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
         await Assert.That(again.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
-        await Assert.That(exception!.Message).Contains("was reached with two different values in this run");
+        await Assert.That(exception!.Message).Contains("was reached with two different values in this test process");
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("M(\"a\")");
     }
 
@@ -541,7 +541,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         var exception = await Assert.That(async () => await InlineSnapshotEvaluator.EvaluateAsync("a", site, SnapshotOptions.Default, acceptMode: true, ct))
             .Throws<InvalidOperationException>();
 
-        await Assert.That(exception!.Message).Contains("was reached with two different values in this run");
+        await Assert.That(exception!.Message).Contains("was reached with two different values in this test process");
     }
 
     /// <summary>In accept mode a matching value is checked against the file: a call that another process of the build gave
@@ -701,6 +701,65 @@ internal sealed class InlineSnapshotEvaluatorTests
         var result = await InlineSnapshotEvaluator.EvaluateAsync("a", Site(Elsewhere(path), 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
 
         await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+    }
+
+    /// <summary>Two test methods on one line, each with an empty call: each call is written with its value, the same
+    /// value or not, in one process.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_TwoMembersOnOneLine_BothWritten(CancellationToken ct)
+    {
+        const string text = "class C\n{\n    void A() => Assert.That(x).M(); void B() => Assert.That(y).M();\n    void D() => Assert.That(x).M(); void E() => Assert.That(y).M();\n}\n";
+        var path = await SourceAsync(text, ct);
+
+        await AcceptAsync("same", path, 3, null, ct, member: "A");
+        await AcceptAsync("same", path, 3, null, ct, member: "B");
+        await AcceptAsync("one", path, 4, null, ct, member: "D");
+        await AcceptAsync("two", path, 4, null, ct, member: "E");
+
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("class C\n{\n    void A() => Assert.That(x).M(\"same\"); void B() => Assert.That(y).M(\"same\");\n    void D() => Assert.That(x).M(\"one\"); void E() => Assert.That(y).M(\"two\");\n}\n");
+    }
+
+    /// <summary>A call in a property is found even when another class has a method with the property's name.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_PropertyNamedLikeAMethodElsewhere_Found(CancellationToken ct)
+    {
+        const string text = "class C\n{\n    Task P => Assert.That(x).M();\n}\nclass D\n{\n    void P() { }\n}\n";
+        var path = await SourceAsync(text, ct);
+
+        await AcceptAsync("p", path, 3, null, ct, member: "P");
+
+        await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Task P => Assert.That(x).M(\"p\");");
+    }
+
+    /// <summary>Two calls in one member on one line with the same expected text get the refusal that they cannot be told
+    /// apart, whichever runs first, also when the first has a matching value.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_IdenticalCallsOnALine_SameRefusalInEitherOrder(CancellationToken ct)
+    {
+        var path = await SourceAsync(Method_("Assert.That(x).M(\"a\"); Assert.That(y).M(\"a\");"), ct);
+
+        var matched = await InlineSnapshotEvaluator.EvaluateAsync("a", Site(path, 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct);
+        var exception = await Assert.That(async () => await InlineSnapshotEvaluator.EvaluateAsync("b", Site(path, 5, "\"a\"", "a"), SnapshotOptions.Default, acceptMode: true, ct))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(matched.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+        await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value");
+    }
+
+    /// <summary>Two identical calls on a line in a property, whose member has no body to tell them apart by, are
+    /// refused as calls that cannot be told apart.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_IdenticalCallsOnALineOfAProperty_Refused(CancellationToken ct)
+    {
+        var path = await SourceAsync("class C\n{\n    object P => (Assert.That(x).M(\"a\"), Assert.That(y).M(\"a\"));\n}\n", ct);
+
+        var exception = await Assert.That(async () => await AcceptAsync("b", path, 3, "\"a\"", ct, member: "P")).Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value");
     }
 
     /// <summary>Calls of two methods with the same recorded line and expected text are different calls: each is
@@ -989,10 +1048,11 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value. Put each call on its own line.");
     }
 
-    /// <summary>A file edited since the build, where the member search does not find the call, is refused.</summary>
+    /// <summary>A recorded call that the compiled text does not hold on its line (a form accept mode cannot read) is
+    /// refused.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Accept_FileChanged_Refused(CancellationToken ct)
+    public async Task Accept_RecordedCallNotInTheCompiledText_Refused(CancellationToken ct)
     {
         var path = await SourceAsync(Method_("// one\n        Assert.That(x).M(\"old\");"), ct);
 
@@ -1004,7 +1064,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     /// <summary>An expected expression shown in a refusal is cut to its first line and sixty characters.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Accept_FileChanged_LongExpressionIsCut(CancellationToken ct)
+    public async Task Accept_RecordedCallNotFound_LongExpressionIsCut(CancellationToken ct)
     {
         var path = await SourceAsync(Method_("// one"), ct);
         var multiLine = "\"\"\"\n            a\n            \"\"\"";
@@ -1019,11 +1079,11 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(third!.Message).Contains("whose expected value is (none):");
     }
 
-    /// <summary>A call that holds <see langword="null"/> where the build recorded a literal is not the call: the file
-    /// changed.</summary>
+    /// <summary>A call that holds <see langword="null"/> where the build recorded a literal is not the recorded call: it is
+    /// refused.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Accept_NullWhereALiteralWasRecorded_Refused(CancellationToken ct)
+    public async Task Accept_NullWhereTheBuildRecordedALiteral_Refused(CancellationToken ct)
     {
         var path = await SourceAsync(Method_("Assert.That(x).M(null);"), ct);
 

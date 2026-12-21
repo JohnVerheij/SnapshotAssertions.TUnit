@@ -40,8 +40,8 @@ internal static class InlineSnapshotRewriter
         [RecordedChecksumState.Conflicting] = "Accept mode cannot rewrite the inline snapshot at {0}: two PDBs in the test assembly's folder record different checksums for the source file (such as a stale PDB of an older build), so accept mode cannot tell which text this build compiled. Rebuild (a clean build removes stale files) and run again.",
     };
 
-    /// <summary>Per call (method name, recorded path, line and expected expression, compared ordinally): the value it was
-    /// reached with in accept mode.</summary>
+    /// <summary>Per call (method name, recorded path, line, calling member and expected expression, compared ordinally):
+    /// the value it was reached with in accept mode.</summary>
     private static readonly ConcurrentDictionary<string, string> ReachedValues = new(StringComparer.Ordinal);
 
     /// <summary>What locating a call found.</summary>
@@ -59,7 +59,7 @@ internal static class InlineSnapshotRewriter
 
     /// <summary>
     /// Writes a value into the call's literal, finds it written there, or, for a value that matched the compiled
-    /// expected value, checks that the call still holds it and records that it passed.
+    /// expected value, checks that the call still holds it.
     /// </summary>
     /// <param name="site">The call.</param>
     /// <param name="value">The value, in the form written for the options.</param>
@@ -97,7 +97,7 @@ internal static class InlineSnapshotRewriter
         if (!ReachedValues.TryGetValue(Key(site), out var earlier))
             return null;
         if (!SnapshotComparer.AreEqual(value, earlier, options))
-            throw new InvalidOperationException(Format("The inline snapshot at {0} was reached with two different values in this run (a test with several [Arguments] rows, a loop, or a helper shared by tests). An inline snapshot holds one value: give each value its own call, or use MatchesSnapshot(), which names a baseline per row.", Where(site)));
+            throw new InvalidOperationException(Format("The inline snapshot at {0} was reached with two different values in this test process (a test with several [Arguments] rows, a loop, or a helper shared by tests). An inline snapshot holds one value: give each value its own call, or use MatchesSnapshot(), which names a baseline per row.", Where(site)));
 
         return matched ? InlineSnapshotResult.Matched(site) : InlineSnapshotResult.Accepted(site);
     }
@@ -152,7 +152,7 @@ internal static class InlineSnapshotRewriter
             : Format("Accept mode rewrites C# source files only; '{0}' is not one.", MessageText.EscapeLineBreaks(site.FilePath));
     }
 
-    /// <summary>Reads the file, finds the call, and writes the value or records the match, under the file's gate.</summary>
+    /// <summary>Reads the file, finds the call, and writes the value or checks the match, under the file's gate.</summary>
     /// <param name="site">The call.</param>
     /// <param name="value">The value.</param>
     /// <param name="options">The options.</param>
@@ -173,11 +173,12 @@ internal static class InlineSnapshotRewriter
         var located = Locate(state, fullPath, site, value);
         if (matched)
         {
-            // A matching value is checked, not recorded: a call that another process gave a different value is refused;
-            // one that cannot be found or told apart is not checked.
-            return located.ThirdValue
-                ? throw new InvalidOperationException(located.Problem)
-                : Remember(site, value, InlineSnapshotResult.Matched(site));
+            // A matching value is checked, not recorded in the journal: a call that another process gave a different value
+            // is refused; one that cannot be found or told apart is not checked, and not remembered either, so that a
+            // call it cannot be told apart from gets that refusal rather than one about two values.
+            if (located.ThirdValue)
+                throw new InvalidOperationException(located.Problem);
+            return located.Problem is null ? Remember(site, value, InlineSnapshotResult.Matched(site)) : InlineSnapshotResult.Matched(site);
         }
 
         if (located.Problem is not null)
@@ -325,11 +326,12 @@ internal static class InlineSnapshotRewriter
         if (places.Count is 0 || calls.Count != compiledCalls.Count)
             return Located.Refused(Format("Accept mode cannot find the call to {0} at {1} whose expected value is {2}: the call is in a form accept mode cannot read (such as the method called as a static method, or a member body the scanner cannot follow). Write the expected value by hand.", site.MethodName, Where(site), FirstLine(site.ExpectedExpression)));
 
-        return Judge(state.Document.Text, calls[places[0]], places[0], site, value, expected);
+        return Judge(state.Document.Text, calls[places[0]], site, value, expected);
     }
 
-    /// <summary>Returns the places, among the calls of the method in the compiled text, of the calls on the recorded line,
-    /// in the calling member, with the recorded expected expression.</summary>
+    /// <summary>Returns the places, among the calls of the method in the compiled text, of the calls on the recorded line
+    /// with the recorded expected expression; when there are several, of those in the calling member's bodies, if any is.
+    /// The member only tells such calls apart: a call in a property or a constructor has no body the scanner finds.</summary>
     /// <param name="compiledText">The compiled text.</param>
     /// <param name="tokens">Its tokens.</param>
     /// <param name="calls">Its calls of the method.</param>
@@ -338,37 +340,39 @@ internal static class InlineSnapshotRewriter
     /// <returns>The places.</returns>
     private static List<int> Places(string compiledText, IReadOnlyList<CSharpToken> tokens, List<InlineCall> calls, InlineSnapshotSite site, string? expected)
     {
-        var bodies = string.IsNullOrEmpty(site.MemberName) ? [] : InlineSnapshotLocator.FindMemberBodies(compiledText, tokens, site.MemberName);
         var places = new List<int>();
         for (var i = 0; i < calls.Count; i++)
         {
-            var call = calls[i];
-            if (call.Line == site.LineNumber && InBodies(tokens, bodies, call) && string.Equals(Argument(compiledText, call), expected, StringComparison.Ordinal))
+            if (calls[i].Line == site.LineNumber && string.Equals(Argument(compiledText, calls[i]), expected, StringComparison.Ordinal))
                 places.Add(i);
         }
 
-        return places;
+        if (places.Count < 2 || string.IsNullOrEmpty(site.MemberName))
+            return places;
+
+        var bodies = InlineSnapshotLocator.FindMemberBodies(compiledText, tokens, site.MemberName);
+        var inMember = places.FindAll(place => InBodies(tokens, bodies, calls[place]));
+        return inMember.Count > 0 ? inMember : places;
     }
 
     /// <summary>Returns what the call at its place in the file holds: the recorded expected expression, the value, or a
     /// third value.</summary>
     /// <param name="text">The file's text.</param>
     /// <param name="call">The call at the place.</param>
-    /// <param name="place">The place.</param>
     /// <param name="site">The call's site.</param>
     /// <param name="value">The value.</param>
     /// <param name="expected">The recorded expected expression with line feeds, or <see langword="null"/>.</param>
     /// <returns>What locating found.</returns>
-    private static Located Judge(string text, InlineCall call, int place, InlineSnapshotSite site, string value, string? expected)
+    private static Located Judge(string text, InlineCall call, InlineSnapshotSite site, string value, string? expected)
     {
         var argument = Argument(text, call);
         if (string.Equals(argument, expected, StringComparison.Ordinal))
-            return new Located(Finding.Target, call, place, Problem: null, ThirdValue: false);
+            return new Located(Finding.Target, call, Problem: null, ThirdValue: false);
         if (call.Kind is InlineArgumentKind.Literal && string.Equals(argument, InlineSnapshotLocator.WithLineFeeds(LiteralFor(text, call, value)), StringComparison.Ordinal))
-            return new Located(Finding.UpToDate, call, place, Problem: null, ThirdValue: false);
+            return new Located(Finding.UpToDate, call, Problem: null, ThirdValue: false);
 
         var message = Format("Accept mode cannot rewrite the call to {0} at {1}: the call holds {2} instead, written by another test process of this build (such as the run of another target framework, or an earlier accepting run without a rebuild) with a different value. Content that differs per target framework or per [Arguments] row cannot be one inline snapshot: give each value its own call, or use MatchesSnapshot(), which names a baseline per row and can take a name per framework. If an earlier accepting run wrote it, rebuild and run again.", site.MethodName, Where(site), FirstLine(argument));
-        return new Located(Finding.None, call, place, message, ThirdValue: true);
+        return new Located(Finding.None, call, message, ThirdValue: true);
     }
 
     /// <summary>Returns the calls of the site's method in a text, in source order.</summary>
@@ -399,14 +403,13 @@ internal static class InlineSnapshotRewriter
         return Format("at line {0}, {1}", error.Line, error.Reason);
     }
 
-    /// <summary>Returns whether a call is inside one of the calling member's bodies, or there are none to check (a
-    /// constructor, a property, top-level statements).</summary>
+    /// <summary>Returns whether a call is inside one of the calling member's bodies.</summary>
     /// <param name="tokens">The text's tokens.</param>
     /// <param name="bodies">The token ranges of the member's bodies.</param>
     /// <param name="call">The call.</param>
     /// <returns><see langword="true"/> when the call can be the member's.</returns>
     private static bool InBodies(IReadOnlyList<CSharpToken> tokens, List<(int First, int Last)> bodies, InlineCall call)
-        => bodies.Count is 0 || bodies.Exists(body => tokens[body.First].Start <= call.NameStart && call.NameStart < tokens[body.Last].End);
+        => bodies.Exists(body => tokens[body.First].Start <= call.NameStart && call.NameStart < tokens[body.Last].End);
 
     /// <summary>Writes the literal for a call: in the indentation of a multi-line raw literal it replaces, otherwise one
     /// step past the call's line (a tab when that line is indented with tabs, else four spaces), with the call's line
@@ -470,12 +473,12 @@ internal static class InlineSnapshotRewriter
     private static string? Argument(string text, InlineCall call)
         => InlineSnapshotLocator.ArgumentText(text, call) is { } argument ? InlineSnapshotLocator.WithLineFeeds(argument) : null;
 
-    /// <summary>Returns the key of a call for <see cref="ReachedValues"/>: its method name, recorded path, line and
-    /// expected expression.</summary>
+    /// <summary>Returns the key of a call for <see cref="ReachedValues"/>: its method name, recorded path, line, calling
+    /// member and expected expression.</summary>
     /// <param name="site">The call's site.</param>
     /// <returns>The key.</returns>
     private static string Key(InlineSnapshotSite site)
-        => string.Join('\n', site.MethodName, site.FilePath, site.LineNumber.ToString(CultureInfo.InvariantCulture), site.ExpectedExpression ?? "\0");
+        => string.Join('\n', site.MethodName, site.FilePath, site.LineNumber.ToString(CultureInfo.InvariantCulture), site.MemberName ?? "\0", site.ExpectedExpression ?? "\0");
 
     /// <summary>Returns the first line of an expression, cut at <see cref="ShownExpressionLength"/> characters, for a
     /// refusal; <c>(none)</c> for no argument.</summary>
@@ -514,15 +517,14 @@ internal static class InlineSnapshotRewriter
     /// <summary>What locating a call found.</summary>
     /// <param name="Finding">The call's state, or none.</param>
     /// <param name="Call">The call in the file, when found at its place.</param>
-    /// <param name="Place">Its place among the calls of the method.</param>
     /// <param name="Problem">Why no call was found, or <see langword="null"/>.</param>
     /// <param name="ThirdValue">Whether the call was found holding a value another process wrote.</param>
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Located(Finding Finding, InlineCall Call, int Place, string? Problem, bool ThirdValue)
+    private readonly record struct Located(Finding Finding, InlineCall Call, string? Problem, bool ThirdValue)
     {
         /// <summary>Returns a result with a problem.</summary>
         /// <param name="problem">The problem.</param>
         /// <returns>The result.</returns>
-        internal static Located Refused(string problem) => new(Finding.None, default, -1, problem, ThirdValue: false);
+        internal static Located Refused(string problem) => new(Finding.None, default, problem, ThirdValue: false);
     }
 }

@@ -24,7 +24,8 @@ public static class MatchesInlineSnapshotExtensions
     /// change or hide as one escaped literal. It rewrites
     /// only an absent argument, <see langword="null"/> or a string literal (regular, verbatim or raw, not interpolated or
     /// concatenated), and refuses with an <see cref="InvalidOperationException"/> what it cannot do safely: two calls on
-    /// one line with the same value, one call reached with two different values in one run, or a source file that
+    /// one line with the same value, one call reached with two different values in one test process, a call that
+    /// another test process (such as the run of another target framework) gave a different value, or a source file that
     /// changed since the build. See <see cref="InlineSnapshotEvaluator"/> for the comparison and the rewrite.
     /// </remarks>
     /// <param name="source">The string source.</param>

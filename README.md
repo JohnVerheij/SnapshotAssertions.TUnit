@@ -900,11 +900,10 @@ How accept mode finds the call: the compiler records the source file (`[CallerFi
 member, and tells two calls on one line apart by their argument text. That line and that text belong to the text the
 build compiled, so accept mode first checks that the file is that text: the compiler records a SHA-256 checksum of every
 source file in the test assembly's PDB, and accept mode compares the file's bytes with it. It finds the call there,
-counts its place among the calls of `MatchesInlineSnapshot` in the compiled text, and takes the call at that place in the file
-as it is now: a rewrite changes an argument, never the number or the order of the calls. Rewrites by every test process
-of the same build are recorded in a journal next to the source file's lock file (the checksum of the compiled text, the
-checksum of the file after the last rewrite, and the calls a process passed with their compiled value), with a copy of
-the compiled text. A source file that is neither the compiled text nor that text as accept mode rewrote it (edited
+counts its place among the calls of `MatchesInlineSnapshot` in the compiled text, and takes the call at that place in
+the file as it is now: a rewrite changes an argument, never the number or the order of the calls. Rewrites by every
+test process of the same build are recorded in a journal next to the source file's lock file (the checksum of the
+compiled text and the checksum of the file after the last rewrite), with a copy of the compiled text. A source file that is neither the compiled text nor that text as accept mode rewrote it (edited
 after the build, or a build of an older text) is refused rather than searched: rebuild and run again. It re-reads the
 file for each rewrite.
 The rest of the file keeps every byte, its encoding and its byte
@@ -963,8 +962,8 @@ the file and what to do, when:
   `MatchesSnapshot()`, which names a baseline per row and can take a name per framework. When an earlier accepting run
   wrote it, rebuild and run again.
 - **Two calls on the line hold the same expected value:** put each call on its own line.
-- **One call is reached with two different values in one run:** a test with several `[Arguments]` rows, a loop, or a
-  helper shared by tests. An inline snapshot holds one value: give each value its own call, or use `MatchesSnapshot()`.
+- **One call is reached with two different values in one test process:** a test with several `[Arguments]` rows, a
+  loop, or a helper shared by tests. An inline snapshot holds one value: give each value its own call, or use `MatchesSnapshot()`.
 - **The source file is not found:** a path that starts with `/_/` was not found under the folders above the test
   binary. Accept mode needs a build of the sources on the machine that runs the tests.
 - **The file is not a C# source file** (`.cs`), or it cannot be read as C# (for example an unterminated string literal

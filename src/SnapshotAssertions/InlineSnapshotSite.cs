@@ -17,8 +17,8 @@ public sealed record InlineSnapshotSite
     /// <summary>The 1-based line of the method name, as <c>[CallerLineNumber]</c> gives it.</summary>
     public required int LineNumber { get; init; }
 
-    /// <summary>The calling member, as <c>[CallerMemberName]</c> gives it, or <see langword="null"/>; used to find the
-    /// call when the file changed since the build.</summary>
+    /// <summary>The calling member, as <c>[CallerMemberName]</c> gives it, or <see langword="null"/>; used to tell apart
+    /// calls on one line with the same expected text.</summary>
     public string? MemberName { get; init; }
 
     /// <summary>The expected value, or <see langword="null"/> when the call has none yet.</summary>
