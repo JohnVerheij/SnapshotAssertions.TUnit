@@ -797,7 +797,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     /// <summary>The checksums of this test assembly's own PDB include this file, with the SHA-256 of its bytes.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task CompiledSourceChecksums_ReadThisAssemblysPdb(CancellationToken ct)
+    public async Task CompiledSourceChecksums_ReadTheTestAssemblyPdb(CancellationToken ct)
     {
         var thisFile = ThisFile();
         var checksums = await CompiledSourceChecksums.LoadAsync(AppContext.BaseDirectory);
