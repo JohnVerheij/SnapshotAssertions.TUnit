@@ -610,7 +610,7 @@ internal sealed class CSharpSourceScanner
     /// also a byte order mark (U+FEFF) and the end-of-file character (U+001A) between tokens.</summary>
     /// <param name="c">The character.</param>
     /// <returns><see langword="true"/> for white space.</returns>
-    private static bool IsWhiteSpace(char c) => char.IsWhiteSpace(c) || c is '\uFEFF' or '\u001A';
+    internal static bool IsWhiteSpace(char c) => char.IsWhiteSpace(c) || c is '\uFEFF' or '\u001A';
 
     /// <summary>Returns whether a character can start an identifier, as C# says: a letter (also a letter number) or an
     /// underscore.</summary>

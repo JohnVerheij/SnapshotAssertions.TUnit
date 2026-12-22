@@ -1,9 +1,11 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 
 namespace SnapshotAssertions;
 
@@ -63,6 +65,19 @@ internal static class WindowsLockFolder
             InheritOnly(file);
     }
 
+    /// <summary>Creates or checks the lock folder and returns its final path, which passes through no link: a junction above
+    /// the folder that another user can change then no longer leads this process to another folder.</summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <returns>Its final path, or <paramref name="folder"/> itself when that cannot be read (a volume without a drive
+    /// letter).</returns>
+    /// <exception cref="IOException">The folder fails a check of <see cref="Ensure(string)"/>.</exception>
+    /// <exception cref="UnauthorizedAccessException">The folder cannot be created or written.</exception>
+    internal static string Resolve(string folder)
+    {
+        Ensure(folder);
+        return WindowsFinalPath.Of(folder) ?? folder;
+    }
+
     /// <summary>Gives a file in the lock folder only the rules it inherits from the folder: a file with rules of its own
     /// (also one that does not inherit) could let others read it, as Windows lets anyone pass through a folder they cannot
     /// read to a file they can.</summary>
@@ -76,6 +91,23 @@ internal static class WindowsLockFolder
         var inherited = new FileSecurity();
         inherited.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
         file.SetAccessControl(inherited);
+    }
+
+    /// <summary>Opens a handle on the lock folder that keeps it, and every folder above it, from being renamed or replaced
+    /// while the handle is open: it reads the folder's entries (a handle with attribute access only does not take part in
+    /// sharing) and does not share deletion, which a rename needs.</summary>
+    /// <param name="folder">The lock folder.</param>
+    /// <returns>The handle, to dispose when the write is done.</returns>
+    /// <exception cref="IOException">The folder cannot be opened.</exception>
+    internal static SafeFileHandle Pin(string folder)
+    {
+        const uint ListDirectory = 0x1;
+        const uint ReadAttributes = 0x80;
+        const uint ShareReadWrite = 0x1 | 0x2;
+        var handle = WindowsFinalPath.Open(folder, ListDirectory | ReadAttributes, ShareReadWrite);
+        return handle == WindowsNativeMethods.InvalidHandle
+            ? throw new IOException(string.Format(CultureInfo.InvariantCulture, "The lock folder '{0}' cannot be opened (error {1}).", MessageText.EscapeLineBreaks(folder), Marshal.GetLastPInvokeError()))
+            : new SafeFileHandle(handle, ownsHandle: true);
     }
 
     /// <summary>Returns why a lock folder is not this user's own, or <see langword="null"/>: it is a link (a junction or a

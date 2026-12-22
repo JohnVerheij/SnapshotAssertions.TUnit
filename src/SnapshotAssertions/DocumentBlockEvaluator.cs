@@ -20,14 +20,14 @@ namespace SnapshotAssertions;
 /// <para>In accept mode a block that differs is written between the markers, through a temporary file in the document's
 /// folder, so that a reader never sees a half-written document. The rewrite keeps the document's encoding, byte order
 /// mark, and every byte outside the block; the block's lines get the line break of the begin marker's line. The rewrite
-/// replaces the file and keeps its mode (Linux, macOS) or access rules (Windows). A document that is itself a symbolic
-/// link is not written (the link would become a file): accept mode refuses it, and the caller passes the path of the file
-/// it leads to. Accepting evaluations of one document run one at a time, within a process and across processes (such as the test
-/// processes of the target frameworks of one <c>dotnet test</c> run), so that blocks of one document can be accepted in
-/// parallel. The cross-process lock is a file in the user's lock folder, kept for the next evaluation and shared with
-/// inline snapshots in the same file: <c>SnapshotAssertions</c> in the user's cache folder on Linux and macOS
-/// (<c>$XDG_CACHE_HOME</c>, else <c>~/.cache</c>) and in the local application data folder on Windows, for its user only
-/// and checked before each use, or <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder when neither passes the
+/// replaces the file and keeps who can read it: its mode and access list (Linux, macOS; less when the new file belongs to
+/// another group) or access rules (Windows). A document that is itself a symbolic link is not written (the link would
+/// become a file): accept mode refuses it, and the caller passes the path of the file it leads to. Accepting evaluations
+/// of one document run one at a time, within a process and across processes (such as the test processes of the target
+/// frameworks of one <c>dotnet test</c> run), so that blocks of one document can be accepted in parallel. The
+/// cross-process lock is a file in the user's lock folder, kept for the next evaluation and shared with inline snapshots
+/// in the same file: <c>SnapshotAssertions</c> in the user's cache folder on Linux and macOS (<c>$XDG_CACHE_HOME</c>, else
+/// <c>~/.cache</c>) and in the local application data folder on Windows, for its user only and checked before each use, or <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder when neither passes the
 /// checks. An evaluation waits up to about 30 seconds while another process holds it. An evaluation outside accept mode only reads, and takes no lock.</para>
 /// </remarks>
 public static class DocumentBlockEvaluator
@@ -51,8 +51,9 @@ public static class DocumentBlockEvaluator
     /// carriage return, or holds a lone surrogate, so that the written block could not be read back.</exception>
     /// <exception cref="InvalidDataException">The document is not valid text in its encoding.</exception>
     /// <exception cref="IOException">The document could not be read or, in accept mode, replaced, or the lock file stayed
-    /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link
-    /// or the lock folder fails its checks.</exception>
+    /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link,
+    /// the lock folder fails its checks, or the document changed while accept mode was writing it (an editor saved
+    /// it).</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts, for the
     /// replacement), the lock file or the lock folder was refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -84,8 +85,9 @@ public static class DocumentBlockEvaluator
     /// carriage return, or holds a lone surrogate, so that the written block could not be read back.</exception>
     /// <exception cref="InvalidDataException">The document is not valid text in its encoding.</exception>
     /// <exception cref="IOException">The document could not be read or, in accept mode, replaced, or the lock file stayed
-    /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link
-    /// or the lock folder fails its checks.</exception>
+    /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link,
+    /// the lock folder fails its checks, or the document changed while accept mode was writing it (an editor saved
+    /// it).</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts, for the
     /// replacement), the lock file or the lock folder was refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -176,7 +178,7 @@ public static class DocumentBlockEvaluator
 
         if (write)
         {
-            await AtomicFile.WriteAsync(fullPath, document.ReplaceBetween(begin, end, block), cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAsync(fullPath, document.ReplaceBetween(begin, end, block), document.Bytes, cancellationToken).ConfigureAwait(false);
             return DocumentBlockResult.Accepted(fullPath);
         }
 

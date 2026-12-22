@@ -74,10 +74,19 @@ internal static class ExclusiveFileGate
         var gate = Gates.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         SafeFileHandle? lockHandle = null;
+        SafeFileHandle? folderPin = null;
         try
         {
             var folder = await LockFolderAsync(cancellationToken).ConfigureAwait(false);
             await EnsureLockFolderAsync(folder, cancellationToken).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows())
+            {
+                // Pins the checked folder for the write: while the handle is open, neither it nor a folder above it can
+                // be renamed or replaced. Checked again once pinned, so that the folder written in is the one checked.
+                folderPin = WindowsLockFolder.Pin(folder);
+                await EnsureLockFolderAsync(folder, cancellationToken).ConfigureAwait(false);
+            }
+
             var lockPath = LockFilePath(folder, key);
             ExceptionDispatchInfo? denied = null;
             await SnapshotEvaluator.RetryTransientAsync(
@@ -103,6 +112,7 @@ internal static class ExclusiveFileGate
         finally
         {
             lockHandle?.Dispose();
+            folderPin?.Dispose();
             gate.Release();
         }
     }
@@ -158,10 +168,7 @@ internal static class ExclusiveFileGate
         try
         {
             var candidates = LockFolders(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable("XDG_CACHE_HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-            var resolved = Volatile.Read(ref s_lockFolder) ?? await ResolveLockFolderAsync(
-                candidates,
-                DefaultTemporaryLockFolder,
-                folder => EnsureLockFolderAsync(folder, cancellationToken)).ConfigureAwait(false);
+            var resolved = Volatile.Read(ref s_lockFolder) ?? await FinalLockFolderAsync(candidates, DefaultTemporaryLockFolder, cancellationToken).ConfigureAwait(false);
             Volatile.Write(ref s_lockFolder, resolved);
             return resolved;
         }
@@ -169,6 +176,18 @@ internal static class ExclusiveFileGate
         {
             ResolveGate.Release();
         }
+    }
+
+    /// <summary>Returns the first lock folder that passes the checks (<see cref="ResolveLockFolderAsync"/>), on Windows by its
+    /// final path (<see cref="WindowsLockFolder.Resolve"/>).</summary>
+    /// <param name="candidates">The lock folders to try, in order.</param>
+    /// <param name="temporary">Returns the lock folder in the temporary folder.</param>
+    /// <param name="cancellationToken">A token to cancel the checks.</param>
+    /// <returns>The folder's path.</returns>
+    internal static async Task<string> FinalLockFolderAsync(IReadOnlyList<string> candidates, Func<string> temporary, CancellationToken cancellationToken)
+    {
+        var folder = await ResolveLockFolderAsync(candidates, temporary, candidate => EnsureLockFolderAsync(candidate, cancellationToken)).ConfigureAwait(false);
+        return OperatingSystem.IsWindows() ? WindowsLockFolder.Resolve(folder) : folder;
     }
 
     /// <summary>

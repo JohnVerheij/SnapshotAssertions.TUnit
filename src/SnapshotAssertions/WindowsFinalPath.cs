@@ -13,7 +13,7 @@ internal static class WindowsFinalPath
     /// <summary>Read the attributes only.</summary>
     private const uint ReadAttributes = 0x80;
 
-    /// <summary>Let others read, write and delete meanwhile.</summary>
+    /// <summary>Let others read, write, delete and rename meanwhile.</summary>
     private const uint ShareAll = 0x1 | 0x2 | 0x4;
 
     /// <summary>Open only what exists.</summary>
@@ -22,22 +22,15 @@ internal static class WindowsFinalPath
     /// <summary>Open a folder.</summary>
     private const uint BackupSemantics = 0x02000000;
 
+    /// <summary>Room for the longest path on Windows, 32,767 characters, and its terminating null.</summary>
+    private const int MaxLength = 32_768;
+
     /// <summary>Returns the final path of a folder, or <see langword="null"/> when it cannot be opened (it does not exist).</summary>
     /// <param name="folder">The folder.</param>
     /// <returns>The final path, without the <c>\\?\</c> prefix: <c>C:\...</c>, or <c>\\server\share\...</c>.</returns>
     internal static string? Of(string folder)
     {
-        var name = Marshal.StringToHGlobalUni(ExtendedPath(folder));
-        IntPtr handle;
-        try
-        {
-            handle = WindowsNativeMethods.CreateFile(name, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(name);
-        }
-
+        var handle = Open(folder, ReadAttributes, ShareAll);
         if (handle == WindowsNativeMethods.InvalidHandle)
             return null;
         try
@@ -50,20 +43,35 @@ internal static class WindowsFinalPath
         }
     }
 
-    /// <summary>Reads the final path of an open folder: first its length, then the path.</summary>
-    /// <param name="handle">The folder.</param>
-    /// <returns>The path without its prefix, or <see langword="null"/> when it cannot be read.</returns>
-    private static string? Read(IntPtr handle)
+    /// <summary>Opens a folder that exists.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="access">The access to ask for.</param>
+    /// <param name="share">What others may do with the folder while the handle is open.</param>
+    /// <returns>The handle, to close, or <see cref="WindowsNativeMethods.InvalidHandle"/> when the folder cannot be opened, with
+    /// the reason in <see cref="Marshal.GetLastPInvokeError"/>.</returns>
+    internal static IntPtr Open(string folder, uint access, uint share)
     {
-        var needed = WindowsNativeMethods.GetFinalPathNameByHandle(handle, IntPtr.Zero, 0, 0);
-        if (needed is 0)
-            return null;
-
-        var buffer = Marshal.AllocHGlobal(checked(int.CreateChecked(needed) * sizeof(char)));
+        var name = Marshal.StringToHGlobalUni(ExtendedPath(folder));
         try
         {
-            var written = WindowsNativeMethods.GetFinalPathNameByHandle(handle, buffer, needed, 0);
-            return written is 0 || written >= needed ? null : WithoutPrefix(Marshal.PtrToStringUni(buffer, int.CreateChecked(written)));
+            return WindowsNativeMethods.CreateFile(name, access, share, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(name);
+        }
+    }
+
+    /// <summary>Reads the final path of an open folder.</summary>
+    /// <param name="handle">The folder.</param>
+    /// <returns>The path without its prefix, or <see langword="null"/> when it cannot be read.</returns>
+    internal static string? Read(IntPtr handle)
+    {
+        var buffer = Marshal.AllocHGlobal(MaxLength * sizeof(char));
+        try
+        {
+            var length = WindowsNativeMethods.GetFinalPathNameByHandle(handle, buffer, MaxLength, 0);
+            return length is 0 or >= MaxLength ? null : WithoutPrefix(Marshal.PtrToStringUni(buffer, int.CreateChecked(length)));
         }
         finally
         {

@@ -205,7 +205,7 @@ internal static class InlineSnapshotRewriter
         var call = located.Call;
         var literal = LiteralFor(document.Text, call, value);
         var bytes = document.ReplaceSpan(call.ArgumentStart, call.ArgumentLength, literal);
-        await AtomicFile.WriteAsync(document.Path, bytes, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteAsync(document.Path, bytes, document.Bytes, cancellationToken).ConfigureAwait(false);
 
         // The source file is written: the journal must follow it, whatever the test's token says now, or the file would
         // be refused for the rest of the run.
@@ -413,8 +413,8 @@ internal static class InlineSnapshotRewriter
 
     /// <summary>Returns whether the method's name is in an interpolated string on the recorded line, also with Unicode
     /// escapes in it: the line of each occurrence, counting the line breaks before it as the scanner does, or the line of
-    /// the next opening parenthesis after it, which the compiler records for a call split between its name and the
-    /// parenthesis.</summary>
+    /// the opening parenthesis that follows it (<see cref="ParenthesisLine"/>), which the compiler records for a call split
+    /// between its name and the parenthesis.</summary>
     /// <param name="text">The interpolated string.</param>
     /// <param name="line">The line it starts on.</param>
     /// <param name="site">The call's site.</param>
@@ -437,22 +437,84 @@ internal static class InlineSnapshotRewriter
         return false;
     }
 
-    /// <summary>Returns the line of the next opening parenthesis in a text.</summary>
+    /// <summary>Returns the line of the opening parenthesis of a call whose name ends at a position: the first character
+    /// after it that is not white space, a line end or part of a comment must be <c>(</c>.</summary>
     /// <param name="text">The text.</param>
-    /// <param name="start">Where to start looking.</param>
+    /// <param name="start">The position right after the name.</param>
     /// <param name="line">The line at <paramref name="start"/>.</param>
-    /// <returns>The line of the parenthesis, or -1 when the text has none.</returns>
-    private static int ParenthesisLine(ReadOnlySpan<char> text, int start, int line)
+    /// <returns>The line of the parenthesis, or -1 when the name is not followed by one.</returns>
+    internal static int ParenthesisLine(ReadOnlySpan<char> text, int start, int line)
     {
-        for (var i = start; i < text.Length; i++)
+        var i = start;
+        while (i < text.Length)
         {
-            if (text[i] is '(')
+            var c = text[i];
+            if (c is '(')
                 return line;
             if (CSharpSourceScanner.EndsLine(text, i))
+            {
                 line++;
+            }
+            else if (!CSharpSourceScanner.IsWhiteSpace(c))
+            {
+                var end = CommentEnd(text, i, ref line);
+                if (end < 0)
+                    return -1;
+                i = end;
+            }
+
+            i++;
         }
 
         return -1;
+    }
+
+    /// <summary>Returns where a comment that starts at a position ends, counting the line ends of a block comment: the
+    /// last character of a block comment, or the last one before the line end of a line comment.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="start">The position.</param>
+    /// <param name="line">The line, raised by the line ends in a block comment.</param>
+    /// <returns>The position of the comment's last character, or -1 when no comment starts there.</returns>
+    private static int CommentEnd(ReadOnlySpan<char> text, int start, ref int line)
+    {
+        if (text[start] is not '/' || start + 1 >= text.Length)
+            return -1;
+
+        return text[start + 1] switch
+        {
+            '/' => LineCommentEnd(text, start + 2),
+            '*' => BlockCommentEnd(text, start + 2, ref line),
+            _ => -1,
+        };
+    }
+
+    /// <summary>Returns the last position of a line comment: the one before its line end, or the text's last.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="i">The position after the comment's <c>//</c>.</param>
+    /// <returns>The position.</returns>
+    private static int LineCommentEnd(ReadOnlySpan<char> text, int i)
+    {
+        while (i < text.Length && !CSharpSourceScanner.EndsLine(text, i) && text[i] is not '\r')
+            i++;
+        return i - 1;
+    }
+
+    /// <summary>Returns the position of the <c>/</c> that closes a block comment, or the text's last position when it is
+    /// not closed, counting the line ends in it.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="i">The position after the comment's <c>/*</c>.</param>
+    /// <param name="line">The line, raised by the comment's line ends.</param>
+    /// <returns>The position.</returns>
+    private static int BlockCommentEnd(ReadOnlySpan<char> text, int i, ref int line)
+    {
+        while (i + 1 < text.Length && !(text[i] is '*' && text[i + 1] is '/'))
+        {
+            if (CSharpSourceScanner.EndsLine(text, i))
+                line++;
+            i++;
+        }
+
+        return Math.Min(i + 1, text.Length - 1);
     }
 
     /// <summary>Returns the calls of the site's method in a text, in source order.</summary>

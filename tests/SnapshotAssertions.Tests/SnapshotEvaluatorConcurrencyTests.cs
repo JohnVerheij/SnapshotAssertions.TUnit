@@ -78,6 +78,39 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         }
     }
 
+    /// <summary>Evaluations of one name of which some match and others do not (tests that share a default name): the matching
+    /// ones delete the actual file while the others replace it, and each still reports its own result. Fewer rounds on
+    /// Windows, where each meeting costs a retry.</summary>
+    [Test]
+    public async Task ConcurrentMatchAndMismatch_OneName_EachReportsItsResult(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = CreateTempDirectory();
+        try
+        {
+            var paths = SnapshotFileResolver.ResolveByName(directory, "shared");
+            await File.WriteAllTextAsync(paths.ExpectedFilePath, "content\n", cancellationToken);
+            var turn = 0;
+
+            await RunConcurrentlyAsync(
+                async () =>
+                {
+                    var matches = int.IsEvenInteger(Interlocked.Increment(ref turn));
+                    var result = await SnapshotEvaluator.EvaluateAsync(matches ? "content\n" : "other\n", paths, SnapshotOptions.Default, acceptModeOverride: false, cancellationToken: cancellationToken);
+                    await Assert.That(result.Outcome).IsEqualTo(matches ? SnapshotMatchOutcome.Matched : SnapshotMatchOutcome.Mismatched);
+                },
+                rounds: OperatingSystem.IsWindows() ? Rounds : 20 * Rounds,
+                cancellationToken);
+
+            await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken)).IsEqualTo("content\n");
+            await Assert.That(Directory.GetFiles(directory, "*.tmp")).IsEmpty();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>Matching evaluations that delete a stale actual file at the same time all report the match.</summary>
     [Test]
     public async Task ConcurrentMatch_StaleActualFile_AllReportTheMatch(CancellationToken cancellationToken)

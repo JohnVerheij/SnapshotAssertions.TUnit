@@ -544,6 +544,7 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "relative", null)).IsEmpty();
         await Assert.That(ExclusiveFileGate.LockFolders(windows: false, "", "/", null)).IsEmpty();
         await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "", null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, null, null)).IsEmpty();
         await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: true, cache, home, home))).IsEqualTo(Path.Combine(home, "SnapshotAssertions"));
         await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, "relative")).IsEmpty();
         await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, "")).IsEmpty();

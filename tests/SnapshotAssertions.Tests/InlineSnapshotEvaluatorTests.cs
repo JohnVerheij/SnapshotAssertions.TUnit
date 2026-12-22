@@ -295,6 +295,31 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value");
     }
 
+    /// <summary>The parenthesis of a call is the first character after its name that is not white space, a line end or
+    /// part of a comment; a parenthesis in a comment does not count, and anything else means the name is not called.</summary>
+    /// <param name="text">The text after the name.</param>
+    /// <param name="expected">The line of the parenthesis, counted from 1, or -1.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("(", 1)]
+    [Arguments("  \n  (", 2)]
+    [Arguments("\r\n(", 2)]
+    [Arguments(" /* ( */\n(", 2)]
+    [Arguments(" /* a\nb */ (", 2)]
+    [Arguments(" // (\n (", 2)]
+    [Arguments("//\n(", 2)]
+    [Arguments("\uFEFF\n(", 2)]
+    [Arguments("\u001A(", 1)]
+    [Arguments(" x(", -1)]
+    [Arguments(" /* never closed (", -1)]
+    [Arguments(" / (", -1)]
+    [Arguments("", -1)]
+    public async Task ParenthesisLine_SkipsWhiteSpaceAndComments(string text, int expected, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await Assert.That(InlineSnapshotRewriter.ParenthesisLine(text, 0, 1)).IsEqualTo(expected);
+    }
+
     /// <summary>The lines of a multi-line literal get the line break that ends the call's line when it is a carriage
     /// return and line feed, a line feed or a carriage return; on the last line, or a line that ends with another line
     /// terminator, the file's first such break; a line feed in a file without one.</summary>
@@ -842,6 +867,8 @@ internal sealed class InlineSnapshotEvaluatorTests
     [Arguments("var s = $\"{Check(Assert.That(x).\\u004D(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
     [Arguments("var s = $\"{Check(Assert.That(x).M\u200B(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
     [Arguments("var s = $\"{Check(Assert.That(x).M\n            (\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"{Check(Assert.That(x).M /* ( */\n            (\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
+    [Arguments("var s = $\"{Check(Assert.That(x).M // (\n            (\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
     public async Task Accept_CallInAnInterpolationHole_Refused(string statements, int line, CancellationToken ct)
     {
         var path = await SourceAsync(Method_(statements), ct);
@@ -1107,9 +1134,44 @@ internal sealed class InlineSnapshotEvaluatorTests
             await Assert.That(outside).IsNull();
         using (var absent = CompiledSourceChecksums.OpenInFolder(Path.Combine(folder, "Absent.pdb"), folder))
             await Assert.That(absent).IsNull();
+        using (var notAFile = CompiledSourceChecksums.OpenInFolder(Directory.CreateDirectory(Path.Combine(folder, "Folder.pdb")).FullName, folder))
+            await Assert.That(notAFile).IsNull();
         await Assert.That(CompiledSourceChecksums.FileOf(new StandInAssembly(isDynamic: true, "Generated"), folder)).IsNull();
         await Assert.That(CompiledSourceChecksums.FileOf(new StandInAssembly(isDynamic: false, null), folder)).IsNull();
         await Assert.That(CompiledSourceChecksums.LoadedAssemblies([new StandInAssembly(isDynamic: true, "Generated")], folder)).IsEmpty();
+    }
+
+    /// <summary>A test assembly whose file is not in the test binary's folder (a single-file host) vouches for nothing, so
+    /// another assembly cannot stand in for it; a process without a test assembly reads the others.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_TestAssemblyWithoutItsFile_VouchesForNothing(CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
+        var neighbor = CopyAssembly(typeof(InlineSnapshotEvaluatorTests).Assembly, folder, withPdbFile: false);
+
+        var withoutFile = await CompiledSourceChecksums.LoadForAsync(new StandInAssembly(isDynamic: false, "SingleFileHost"), folder, [neighbor]);
+        var withoutEntry = await CompiledSourceChecksums.LoadForAsync(entry: null, folder, [neighbor]);
+
+        await Assert.That(withoutFile).IsEmpty();
+        await Assert.That(withoutEntry).ContainsKey(ThisFile());
+    }
+
+    /// <summary>An assembly loaded since that is not from the test binary's folder (here a generated one) changes nothing:
+    /// the checksums read before are still those of the build.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_AssemblyFromElsewhere_ChangesNothing(CancellationToken ct)
+    {
+        var before = await CompiledSourceChecksums.FindAsync(ThisFile(), ct);
+        System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(new System.Reflection.AssemblyName("Generated-" + Guid.NewGuid().ToString("N")), System.Reflection.Emit.AssemblyBuilderAccess.Run);
+
+        var after = await CompiledSourceChecksums.FindAsync(ThisFile(), ct);
+        var again = await CompiledSourceChecksums.FindAsync(ThisFile(), ct);
+
+        await Assert.That(before).IsNotNull();
+        await Assert.That(after).IsEqualTo(before);
+        await Assert.That(again).IsEqualTo(before);
     }
 
     /// <summary>The checksums are read again when an assembly was loaded since: those read cover only the assemblies they

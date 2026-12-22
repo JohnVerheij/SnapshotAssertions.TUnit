@@ -141,6 +141,40 @@ internal sealed class WindowsLockFolderTests
         }
     }
 
+    /// <summary>The lock folder under a junction is used by its final path, which a later change of the junction does not
+    /// lead elsewhere.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Resolve_UnderAJunction_FinalPath(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Junctions of Windows.");
+            return;
+        }
+
+        var root = CreateFolder();
+        var link = Path.Combine(root, "linked");
+        try
+        {
+            var target = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            await MakeJunctionAsync(link, target, ct);
+
+            var resolved = await ExclusiveFileGate.FinalLockFolderAsync([Path.Combine(link, "SnapshotAssertions")], static () => throw new InvalidOperationException("Not needed."), ct);
+
+            await Assert.That(resolved).IsEqualTo(WindowsFinalPath.Of(Path.Combine(target, "SnapshotAssertions")));
+            using var identity = WindowsIdentity.GetCurrent();
+            await Assert.That(WindowsLockFolder.IsPrivate(new DirectoryInfo(resolved).GetAccessControl(), identity.User!)).IsTrue();
+        }
+        finally
+        {
+            // The junction alone: deleting it with what it points to would empty the folder first.
+            if (Directory.Exists(link))
+                Directory.Delete(link);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>A lock folder that lets others in and whose rules cannot be changed (the change does nothing, or is
     /// refused) is refused.</summary>
     /// <param name="ct">The test's token.</param>
@@ -177,6 +211,80 @@ internal sealed class WindowsLockFolderTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    /// <summary>While the lock folder is pinned, neither it nor the folder above it can be renamed, and files can still be
+    /// written in it; once the pin is released both can. A folder that does not exist cannot be pinned.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Pin_KeepsThePathInPlace(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Handles of Windows.");
+            return;
+        }
+
+        var root = CreateFolder();
+        try
+        {
+            var parent = Directory.CreateDirectory(Path.Combine(root, "parent")).FullName;
+            var folder = Directory.CreateDirectory(Path.Combine(parent, "SnapshotAssertions")).FullName;
+
+            using (WindowsLockFolder.Pin(folder))
+            {
+                await Assert.That(() => Directory.Move(folder, folder + "-moved")).Throws<IOException>();
+                await Assert.That(() => Directory.Move(parent, parent + "-moved")).Throws<IOException>();
+                await File.WriteAllTextAsync(Path.Combine(folder, "journal.txt"), "copy", ct);
+            }
+
+            Directory.Move(parent, parent + "-moved");
+            await Assert.That(File.Exists(Path.Combine(parent + "-moved", "SnapshotAssertions", "journal.txt"))).IsTrue();
+            var missing = await Assert.That(() =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        WindowsLockFolder.Pin(Path.Combine(root, "absent")).Dispose();
+                }).Throws<IOException>();
+            await Assert.That(missing!.Message).Contains("cannot be opened");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>While accept mode runs in the lock folder, the folder is pinned: no one can open it for deletion, which a
+    /// rename needs.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Run_PinsTheLockFolder(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Handles of Windows.");
+            return;
+        }
+
+        const uint Delete = 0x00010000;
+        const uint ShareAll = 0x1 | 0x2 | 0x4;
+        var folder = await ExclusiveFileGate.LockFolderAsync(ct);
+
+        var opened = await ExclusiveFileGate.RunAsync(
+            Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "Tests.cs"),
+            () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                    return Task.FromResult(true);
+
+                var handle = WindowsFinalPath.Open(folder, Delete, ShareAll);
+                if (handle == WindowsNativeMethods.InvalidHandle)
+                    return Task.FromResult(false);
+                _ = WindowsNativeMethods.CloseHandle(handle);
+                return Task.FromResult(true);
+            },
+            ct);
+
+        await Assert.That(opened).IsFalse();
     }
 
     /// <summary>A link, a folder of another owner, a folder without an owner and a folder on a file system without access

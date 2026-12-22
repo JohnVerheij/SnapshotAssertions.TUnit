@@ -1,12 +1,14 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace SnapshotAssertions;
 
 /// <summary>
 /// The calls into the system library that .NET has no API for: the access lists of files on macOS, which a file's mode
-/// does not show. Every parameter is a pointer or a number (an out value is pinned by the runtime's stub), so the calls
+/// does not show: read, and copied onto a rewritten file. Every parameter is a pointer, a number or a file handle
+/// (passed as its descriptor and kept open during the call; an out value is pinned by the runtime's stub), so the calls
 /// need no unsafe code and work under Native AOT.
 /// </summary>
 [SupportedOSPlatform("macos")]
@@ -42,7 +44,34 @@ internal static class NativeMethods
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     internal static extern int AclGetTagType(IntPtr entry, out int tag);
 
-    /// <summary>Frees what <see cref="AclGetLink"/> returned (<c>acl_free</c>).</summary>
+    /// <summary>Returns the extended access list of a file, following a link at the end of its path
+    /// (<c>acl_get_file</c>).</summary>
+    /// <param name="path">The path, as a null-terminated UTF-8 string.</param>
+    /// <param name="type">The type of list: <c>ACL_TYPE_EXTENDED</c>.</param>
+    /// <returns>The list, to free with <see cref="AclFree"/>, or zero: with error <c>ENOENT</c> when the file has
+    /// none.</returns>
+    [DllImport(SystemLibrary, EntryPoint = "acl_get_file", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    internal static extern IntPtr AclGetFile(IntPtr path, int type);
+
+    /// <summary>Sets the extended access list of an open file (<c>acl_set_fd_np</c>).</summary>
+    /// <param name="file">The open file, passed as its descriptor and kept open during the call.</param>
+    /// <param name="list">The list.</param>
+    /// <param name="type">The type of list: <c>ACL_TYPE_EXTENDED</c>.</param>
+    /// <returns>0 on success, -1 on failure.</returns>
+    [DllImport(SystemLibrary, EntryPoint = "acl_set_fd_np", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    internal static extern int AclSetFd(SafeFileHandle file, IntPtr list, int type);
+
+    /// <summary>Returns a new, empty access list (<c>acl_init</c>).</summary>
+    /// <param name="count">The number of entries to make room for.</param>
+    /// <returns>The list, to free with <see cref="AclFree"/>, or zero on failure.</returns>
+    [DllImport(SystemLibrary, EntryPoint = "acl_init", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    internal static extern IntPtr AclInit(int count);
+
+    /// <summary>Frees an access list that <see cref="AclGetLink"/>, <see cref="AclGetFile"/> or <see cref="AclInit"/>
+    /// returned (<c>acl_free</c>).</summary>
     /// <param name="item">The list.</param>
     /// <returns>0 on success.</returns>
     [DllImport(SystemLibrary, EntryPoint = "acl_free")]

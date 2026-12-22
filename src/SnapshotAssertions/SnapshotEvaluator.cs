@@ -22,8 +22,10 @@ namespace SnapshotAssertions;
 /// </remarks>
 public static class SnapshotEvaluator
 {
-    /// <summary>The encoding of the snapshot files this evaluator writes: UTF-8 without a byte order mark.</summary>
-    private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
+    /// <summary>The encoding of the snapshot files this evaluator writes: UTF-8 without a byte order mark. Like
+    /// <see cref="File.WriteAllTextAsync(string, string?, CancellationToken)"/>, it refuses half a surrogate pair with an
+    /// <see cref="System.Text.EncoderFallbackException"/> rather than write U+FFFD in its place.</summary>
+    private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>
     /// Compares <paramref name="actualContent"/> against the baseline at
@@ -48,6 +50,8 @@ public static class SnapshotEvaluator
     /// and a missing drive fail at once with their own exception.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
     /// same retries; its message names the file.</exception>
+    /// <exception cref="System.Text.EncoderFallbackException">A snapshot file is written (a baseline in accept mode, or the
+    /// <c>.actual</c> file of a mismatch) with text that holds half a surrogate pair, which UTF-8 cannot hold.</exception>
     public static Task<SnapshotResult> EvaluateAsync(
         string actualContent,
         SnapshotPaths paths,
@@ -81,6 +85,8 @@ public static class SnapshotEvaluator
     /// and a missing drive fail at once with their own exception.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
     /// same retries; its message names the file.</exception>
+    /// <exception cref="System.Text.EncoderFallbackException">A snapshot file is written (a baseline in accept mode, or the
+    /// <c>.actual</c> file of a mismatch) with text that holds half a surrogate pair, which UTF-8 cannot hold.</exception>
     public static async Task<SnapshotResult> EvaluateAsync(
         string actualContent,
         SnapshotPaths paths,
@@ -191,7 +197,7 @@ public static class SnapshotEvaluator
     }
 
     /// <summary>Writes a snapshot file atomically, as UTF-8 without a byte order mark, keeping who can read it
-    /// (<see cref="AtomicFile.WriteAsync"/>).</summary>
+    /// (<see cref="AtomicFile.WriteAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>).</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="content">The file's new text.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
@@ -244,12 +250,38 @@ public static class SnapshotEvaluator
     /// <param name="maxAttempts">How often the operation is tried.</param>
     /// <param name="cancellationToken">Cancels the wait between attempts.</param>
     /// <returns>A task that completes when the operation succeeded.</returns>
-    internal static async Task RetryTransientAsync(Action operation, string path, int maxAttempts, CancellationToken cancellationToken)
+    internal static Task RetryTransientAsync(Action operation, string path, int maxAttempts, CancellationToken cancellationToken)
+        => RetryTransientAsync(
+            () =>
+            {
+                operation();
+                return Task.CompletedTask;
+            },
+            path,
+            maxAttempts,
+            cancellationToken);
+
+    /// <summary>Runs an asynchronous file operation like <see cref="RetryTransientAsync(Action, string, CancellationToken)"/>,
+    /// such as one that reads the file before it changes it.</summary>
+    /// <param name="operation">The file operation to run.</param>
+    /// <param name="path">The file the operation changes.</param>
+    /// <param name="cancellationToken">Cancels the wait between attempts.</param>
+    /// <returns>A task that completes when the operation succeeded.</returns>
+    internal static Task RetryTransientAsync(Func<Task> operation, string path, CancellationToken cancellationToken)
+        => RetryTransientAsync(operation, path, MaxFileAttempts, cancellationToken);
+
+    /// <summary>Runs a file operation until it succeeds, for the other overloads.</summary>
+    /// <param name="operation">The file operation to run.</param>
+    /// <param name="path">The file the operation changes.</param>
+    /// <param name="maxAttempts">How often the operation is tried.</param>
+    /// <param name="cancellationToken">Cancels the wait between attempts.</param>
+    /// <returns>A task that completes when the operation succeeded.</returns>
+    private static async Task RetryTransientAsync(Func<Task> operation, string path, int maxAttempts, CancellationToken cancellationToken)
     {
         var attempt = 1;
         while (true)
         {
-            var failure = TryRun(operation);
+            var failure = await TryRunAsync(operation).ConfigureAwait(false);
             if (failure is null)
                 return;
 
@@ -264,11 +296,11 @@ public static class SnapshotEvaluator
     /// <summary>Runs <paramref name="operation"/> and returns the transient file failure it threw, if any.</summary>
     /// <param name="operation">The file operation.</param>
     /// <returns>The <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>, or <see langword="null"/> on success.</returns>
-    private static Exception? TryRun(Action operation)
+    private static async Task<Exception?> TryRunAsync(Func<Task> operation)
     {
         try
         {
-            operation();
+            await operation().ConfigureAwait(false);
             return null;
         }
         catch (IOException exception) when (exception is not (

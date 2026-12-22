@@ -827,7 +827,8 @@ falls back to `SnapshotFileResolver.TryResolveSourceSnapshotsDirectory`, which w
 directory to the nearest folder that contains a `.csproj`, `.fsproj` or `.vbproj` file; with the default `bin/`
 layout, that is the test project. When no project is found either, accept-mode writes the `Snapshots/` folder in the
 test binary's directory, so you move those files into source yourself. The fallback walk can also find an unrelated
-project higher up when the output directory is outside the project, so keep the build targets imported. An explicit
+project higher up when the output directory is outside the project, so keep the build targets imported. A baseline that
+is itself a symbolic link becomes a regular file; the file it leads to is not changed. An explicit
 `.AtPath(...)` or `MatchesSnapshotFile(path)` is always written at that path. For steps 1 and 2 you copy the
 `.actual.txt` from the output directory over the `.expected.txt` in the source `Snapshots/` folder yourself (the
 failure message's `Project baseline:` line gives that path); the next build picks up the new committed baseline.
@@ -911,11 +912,18 @@ older text) is refused rather than searched: rebuild and run again. Accept mode 
 The rest of the file keeps every byte, its encoding and its byte order mark (a source file is read as UTF-8, or as
 UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes through a temporary file in the same
 folder that then replaces the source file. The file keeps who can read it, and the temporary file is never more open
-than the file it replaces: on Linux and macOS it is created for its user only and gets the source file's mode before
-it replaces the file; on Windows it gets the source file's access rules before anything is written to it. When the new
-file gets a group other than the source file's (Linux, macOS), the group and other users keep only what both had. On
-Linux and macOS only the mode is kept: an access list of the source file is not copied, and the new file gets the
-entries its folder passes on (a default access list on Linux, inherited entries on macOS), as any new file there does.
+than the file it replaces:
+
+- on Windows it gets the source file's access rules before anything is written to it;
+- on Linux and macOS it is created for its user only. Before anything is written to it, it gets an exact copy of the
+  source file's access list, or none when the source file has none, so that the entries a folder passes on to a new file
+  (a default access list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the
+  source file's mode before it replaces the file;
+- when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
+  both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
+  cannot be copied, as in a rootless container that has no number for a user in the list;
+- on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
+  not as the root user in a container, or that user can lose access to them.
 
 A test project with two target frameworks runs each test in two processes at once. Accepting evaluations of one source
 file run one at a time, within a test process and across test processes, through a lock file in the user's lock folder.
@@ -951,10 +959,14 @@ On Windows, where access rules rather than a mode say who can reach a folder:
   it (a file with rules of its own gets only the folder's), and refused when its rules cannot be changed; the files
   accept mode writes there take the folder's rules;
 - the folders on its path are not checked: `%LOCALAPPDATA%` is in the user's profile, which other users cannot reach,
-  and so is the temporary folder unless `TMP` points elsewhere.
+  and so is the temporary folder unless `TMP` points elsewhere. Accept mode uses the lock folder by its final path, so
+  that a junction above it leads nowhere else later, and holds the folder open while it writes in it, so that neither it
+  nor a folder above it can be renamed or replaced meanwhile.
 
 When the lock folder is first needed, a cache folder (Linux, macOS) or local application data folder (Windows) that
-fails a check is passed over for the next one, and the last for the one in the temporary folder. That one is not passed
+fails a check is passed over for the next one, and the last for the one in the temporary folder; the choice is made
+once per test process, so change a cache folder's permissions only while no test runs, or two processes of one run can
+choose different lock folders and stop waiting for each other. The one in the temporary folder is not passed
 over: when it fails a check, it is refused with an `IOException` (an `UnauthorizedAccessException` when it cannot be
 written), as is any lock folder that fails a check later. In a user namespace that does not map the root user, as in
 some rootless containers and sandboxes, the root user's folders show as another user's, so a lock folder under one is
@@ -1057,7 +1069,14 @@ these checks runs: a call reached with two different values simply fails for the
   so its inline snapshots are refused until the next build: build and run again.
 - **Save before accepting.** Accept mode rewrites the test file on disk. Save the files open in your editor before an
   accepting run, and let the editor reload them afterwards: an editor that saves an older copy over the file undoes
-  the rewrite, and a file edited after the build is refused until the next build.
+  the rewrite, and a file edited after the build is refused until the next build. A save while accept mode writes the
+  file is refused with an `IOException` rather than overwritten: accept mode reads the file again just before it
+  replaces it, so only a save in that very instant is not seen.
+- **One spelling per file.** On a file system that ignores case, two spellings of a source file's path share its lock
+  but not its journal, so the second is refused until the next build: reach each file through one spelling.
+- **A run stopped while writing.** A process stopped between rewriting a source file and recording the rewrite in its
+  journal leaves the file rewritten but unknown to the journal, so the next accepting run refuses it: review the
+  change, then rebuild.
 
 Outside TUnit, `InlineSnapshotEvaluator.EvaluateAsync(actualContent, site, options)` in the core package does the same
 (an overload with a `bool acceptMode` decides accept mode instead of the environment). An `InlineSnapshotSite` carries
@@ -1131,10 +1150,12 @@ The document carries the two marker lines, and the block between them:
 - **Accept mode.** With `SNAPSHOT_ACCEPT=1` (and the same CI guard as for baselines), a block that differs is written
   between the markers and the assertion passes. The rest of the document keeps every byte, its encoding and its byte
   order mark; the block's lines get the line break of the begin marker's line. The write goes through a temporary
-  file in the document's folder and replaces the file, and the document keeps its mode (Linux, macOS) or access rules
-  (Windows), as a rewritten source file does. A document that is itself a symbolic link is compared, but accept mode
-  throws an `IOException` for it rather than turn the link into a file: pass the path of the file it leads to. Accepting evaluations of one document run one at a time, within
-  a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
+  file in the document's folder and replaces the file, and the document keeps who can read it as a rewritten source file
+  does: its mode and access list (Linux, macOS) or access rules (Windows). A document that is saved while accept mode
+  writes it is refused with an `IOException` rather than overwritten; only a save in the very instant of the replacement
+  is not seen. A document that is itself a symbolic link is compared, but accept mode throws an `IOException` for it
+  rather than turn the link into a file: pass the path of the file it leads to. Accepting evaluations of one document
+  run one at a time, within a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
   lock file in the user's lock folder (`SnapshotAssertions` in the user's cache folder on Linux and macOS, and in the
   local application data folder on Windows; see
   [inline snapshots](#writing-and-accepting-an-inline-snapshot) for the details),

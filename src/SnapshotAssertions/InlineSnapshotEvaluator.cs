@@ -41,8 +41,8 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="System.IO.InvalidDataException">In accept mode, the source file is not valid text in its
     /// encoding.</exception>
     /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link; in
-    /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), or the lock
-    /// folder fails its checks.</exception>
+    /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), the lock
+    /// folder fails its checks, or the file changed while accept mode was writing it (an editor saved it).</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the source file, the lock file or the lock folder was
     /// refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -70,8 +70,8 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="System.IO.InvalidDataException">In accept mode, the source file is not valid text in its
     /// encoding.</exception>
     /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link; in
-    /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), or the lock
-    /// folder fails its checks.</exception>
+    /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), the lock
+    /// folder fails its checks, or the file changed while accept mode was writing it (an editor saved it).</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the source file, the lock file or the lock folder was
     /// refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>

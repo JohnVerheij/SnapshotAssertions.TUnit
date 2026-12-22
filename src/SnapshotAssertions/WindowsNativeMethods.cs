@@ -6,8 +6,8 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// The calls into the system that .NET has no API for on Windows: the final path of a folder, as the system resolves it
-/// (links, junctions, short names, substituted drives). Every parameter is a pointer or a number, so the calls need no
-/// unsafe code and work under Native AOT.
+/// (links, junctions, short names, substituted drives), and a handle that keeps the lock folder in its place. Every
+/// parameter is a pointer or a number, so the calls need no unsafe code and work under Native AOT.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class WindowsNativeMethods

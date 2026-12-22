@@ -136,6 +136,22 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(File.Exists(paths.ActualFilePath)).IsTrue();
     }
 
+    /// <summary>Content with a lone surrogate cannot be written as UTF-8: accept mode refuses it with an
+    /// <see cref="System.Text.EncoderFallbackException"/> rather than write U+FFFD in its place, the baseline keeps its
+    /// bytes, and no temporary file is left.</summary>
+    [Test]
+    public async Task AcceptMode_LoneSurrogate_Refused(CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync(actualContent: "a\uD800b\n", expectedContent: "hello\n", cancellationToken).ConfigureAwait(false);
+        var before = await File.ReadAllBytesAsync(paths.ExpectedFilePath, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(async () => await SnapshotEvaluator.EvaluateAsync("a\uD800b\n", paths, SnapshotOptions.Default,
+            acceptModeOverride: true, cancellationToken: cancellationToken).ConfigureAwait(false)).Throws<System.Text.EncoderFallbackException>();
+
+        await Assert.That(await File.ReadAllBytesAsync(paths.ExpectedFilePath, cancellationToken).ConfigureAwait(false)).IsEquivalentTo(before);
+        await Assert.That(Directory.GetFiles(Path.GetDirectoryName(paths.ExpectedFilePath)!, "*.tmp")).IsEmpty();
+    }
+
     /// <summary>Accept-mode + mismatch: actual content is written over the expected file and
     /// the outcome is Accepted.</summary>
     [Test]

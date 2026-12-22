@@ -59,7 +59,12 @@ internal static class CompiledSourceChecksums
 
         var assemblies = LoadedAssemblies(loadedNow, AppContext.BaseDirectory);
         if (known is not null && known.Covers(assemblies))
+        {
+            // Nothing new from the test binary's folder: remember the count, so that the next call needs no look.
+            known = known with { LoadedCount = loadedNow.Length };
+            Volatile.Write(ref s_loaded, known);
             return known;
+        }
 
         await LoadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -67,8 +72,8 @@ internal static class CompiledSourceChecksums
             known = Volatile.Read(ref s_loaded);
             if (known is null || !known.Covers(assemblies))
             {
-                var testAssembly = Assembly.GetEntryAssembly() is { } entry ? FileOf(entry, AppContext.BaseDirectory) : null;
-                known = new Loaded(await LoadAsync(testAssembly, assemblies).ConfigureAwait(false), [.. assemblies], loadedNow.Length);
+                var checksums = await LoadForAsync(Assembly.GetEntryAssembly(), AppContext.BaseDirectory, assemblies).ConfigureAwait(false);
+                known = new Loaded(checksums, [.. assemblies], loadedNow.Length);
                 Volatile.Write(ref s_loaded, known);
             }
 
@@ -78,6 +83,22 @@ internal static class CompiledSourceChecksums
         {
             LoadGate.Release();
         }
+    }
+
+    /// <summary>Reads the checksums for a process with an entry assembly (the running test assembly), or without one: a
+    /// test assembly whose file is not in the folder (a single-file host) vouches for nothing, so nothing is
+    /// returned.</summary>
+    /// <param name="entry">The entry assembly, or <see langword="null"/> when the process has none.</param>
+    /// <param name="folder">The test binary's folder.</param>
+    /// <param name="assemblies">The files of the loaded assemblies.</param>
+    /// <returns>The checksums by document path.</returns>
+    internal static async Task<Dictionary<string, RecordedChecksum>> LoadForAsync(Assembly? entry, string folder, IReadOnlyList<AssemblyFile> assemblies)
+    {
+        if (entry is null)
+            return await LoadAsync(testAssembly: null, assemblies).ConfigureAwait(false);
+        return FileOf(entry, folder) is { } file
+            ? await LoadAsync(file, assemblies).ConfigureAwait(false)
+            : new Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
     }
 
     /// <summary>Returns the files of loaded assemblies in a folder: an assembly whose file of its name is there (an

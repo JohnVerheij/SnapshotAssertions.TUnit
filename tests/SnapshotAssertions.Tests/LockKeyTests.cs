@@ -87,6 +87,7 @@ internal sealed class LockKeyTests
         await Assert.That(WindowsFinalPath.WithoutPrefix(plain)).IsEqualTo(plain);
         await Assert.That(WindowsFinalPath.Of(Path.Combine(Path.GetTempPath(), "absent-" + Guid.NewGuid().ToString("N")))).IsNull();
         await Assert.That(WindowsFinalPath.Of(Path.GetTempPath().TrimEnd('\\'))).IsEqualTo(WindowsFinalPath.Of(Path.GetTempPath()));
+        await Assert.That(WindowsFinalPath.Read(WindowsNativeMethods.InvalidHandle)).IsNull();
         await Assert.That(WindowsFinalPath.ExtendedPath(plain)).IsEqualTo(@"\\?\" + plain);
         await Assert.That(WindowsFinalPath.ExtendedPath(@"\\server\share\repo")).IsEqualTo(@"\\?\UNC\server\share\repo");
         await Assert.That(WindowsFinalPath.ExtendedPath(@"\\?\" + plain)).IsEqualTo(@"\\?\" + plain);
