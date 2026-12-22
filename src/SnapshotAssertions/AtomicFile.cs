@@ -2,8 +2,6 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Runtime.Versioning;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,15 +18,16 @@ namespace SnapshotAssertions;
 /// writer wins.
 /// <para>
 /// The new file keeps who can read and write the file it replaces, and the temporary file is never more open than that
-/// file, so that neither opens the content to anyone the replaced file did not. On Windows it gets the replaced file's own
-/// access rules (a move would otherwise leave the folder's inherited rules) before anything is written to it. On Linux and
-/// macOS it is created for its user only; before anything is written to it, it gets the replaced file's access list
-/// (<see cref="UnixAccessLists"/>): an exact copy, or none for a file without one, so that entries the folder passes on to
-/// a new file let no one in; and it gets the replaced file's mode before it replaces it. A replacement in another group
-/// gets less where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list cannot be
-/// copied is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). A file that does not exist yet, or that another
-/// evaluation deletes before its access is read, gets the defaults of the folder and the process, as any new file does. For
-/// a link, the replaced file is the file it leads to; the link itself becomes a file.
+/// file, so that neither opens the content to anyone the replaced file did not. On Windows it gets the replaced file's
+/// access rules (<see cref="WindowsReplacementAccess"/>; a move would otherwise leave the folder's inherited rules) before
+/// anything is written to it. On Linux and macOS it is created for its user only; before anything is written to it, it gets
+/// the replaced file's access list (<see cref="UnixAccessLists"/>): an exact copy, or none for a file without one, so that
+/// entries the folder passes on to a new file let no one in; and it gets the replaced file's mode before it replaces it. A
+/// replacement in another group gets less where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one
+/// whose access list cannot be copied is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again
+/// just before each attempt to replace the file, so that a change of it meanwhile is kept. A file that does not exist yet, or
+/// that another evaluation deletes before its access is read, gets the defaults of the folder and the process, as any new
+/// file does. For a link, the replaced file is the file it leads to; the link itself becomes a file.
 /// </para>
 /// </summary>
 internal static class AtomicFile
@@ -83,8 +82,8 @@ internal static class AtomicFile
     /// <param name="bytes">The file's new bytes.</param>
     /// <param name="keepAccess">Whether the file keeps the access of the file it replaces, or gets that of a new file.</param>
     /// <param name="replacing">The bytes the file was read with, which it must still hold just before it is replaced, or
-    /// <see langword="null"/> to replace it whatever it holds. A change in the instant between that check and the replace
-    /// is not seen.</param>
+    /// <see langword="null"/> to replace it whatever it holds. A change of the file or its access in the instant between that
+    /// check and the replace is not seen.</param>
     /// <param name="created">Called with the temporary file's path once it has its access and before its content is
     /// written; for tests.</param>
     /// <param name="move">Moves the temporary file over the file: <see cref="MoveOver"/>, or a stand-in in tests, such as
@@ -98,23 +97,9 @@ internal static class AtomicFile
         try
         {
             if (OperatingSystem.IsWindows())
-                await CreateOnWindowsAsync(tempPath, bytes, keepAccess ? AccessOf(path, ReadAccess) : null, created, cancellationToken).ConfigureAwait(false);
+                await ReplaceOnWindowsAsync(path, tempPath, bytes, keepAccess, replacing, created, move, cancellationToken).ConfigureAwait(false);
             else
-                await CreateOnUnixAsync(tempPath, path, bytes, keepAccess ? AccessOnUnix(path) : null, created, cancellationToken).ConfigureAwait(false);
-
-            var changed = false;
-            await SnapshotEvaluator.RetryTransientAsync(
-                async () =>
-                {
-                    // Checked before each attempt: an editor can save the file while another process blocks the move.
-                    changed = replacing is not null && !await HoldsAsync(path, replacing, cancellationToken).ConfigureAwait(false);
-                    if (!changed)
-                        move(tempPath, path);
-                },
-                path,
-                cancellationToken).ConfigureAwait(false);
-            if (changed)
-                throw new IOException(string.Format(CultureInfo.InvariantCulture, ChangedMeanwhile, MessageText.EscapeLineBreaks(path)));
+                await ReplaceOnUnixAsync(path, tempPath, bytes, keepAccess, replacing, created, move, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -122,6 +107,33 @@ internal static class AtomicFile
             if (File.Exists(tempPath))
                 File.Delete(tempPath);
         }
+    }
+
+    /// <summary>Moves a written temporary file over the file it replaces, trying again while another process blocks that. The
+    /// access is copied and the file checked before each attempt: both can change while the move is blocked.</summary>
+    /// <param name="path">The file.</param>
+    /// <param name="tempPath">The temporary file.</param>
+    /// <param name="replacing">The bytes the file must still hold, or <see langword="null"/>.</param>
+    /// <param name="copyAccess">Gives the temporary file the access that the file has now.</param>
+    /// <param name="move">Moves the temporary file over the file.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>A task that completes when the file is replaced.</returns>
+    /// <exception cref="IOException">The file changed since it was read.</exception>
+    private static async Task MoveIntoPlaceAsync(string path, string tempPath, byte[]? replacing, Func<Task> copyAccess, Action<string, string> move, CancellationToken cancellationToken)
+    {
+        var changed = false;
+        await SnapshotEvaluator.RetryTransientAsync(
+            async () =>
+            {
+                await copyAccess().ConfigureAwait(false);
+                changed = replacing is not null && !await HoldsAsync(path, replacing, cancellationToken).ConfigureAwait(false);
+                if (!changed)
+                    move(tempPath, path);
+            },
+            path,
+            cancellationToken).ConfigureAwait(false);
+        if (changed)
+            throw new IOException(string.Format(CultureInfo.InvariantCulture, ChangedMeanwhile, MessageText.EscapeLineBreaks(path)));
     }
 
     /// <summary>Moves a file over another one.</summary>
@@ -139,21 +151,24 @@ internal static class AtomicFile
         => (await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(bytes);
 
     /// <summary>
-    /// Creates a temporary file with its bytes on Linux or macOS. When it replaces a file, it is created for its user
-    /// only, gets the replaced file's access list while it is still empty (<see cref="CopyAccessAsync"/>), and its final
-    /// mode once it is written. Both are set through its own handle (<c>fchmod</c> for the mode), so that a link that
+    /// Writes a file atomically on Linux or macOS. The temporary file of a file that exists is created for its user only, gets
+    /// that file's access list while it is still empty (<see cref="CopyAccessAsync"/>), and its access again, now with its
+    /// mode, once it is written. Both are set through its own handle (<c>fchmod</c> for the mode), so that a link that
     /// another user puts in its place cannot turn the change onto another file.
     /// </summary>
+    /// <param name="path">The file.</param>
     /// <param name="tempPath">The temporary file.</param>
-    /// <param name="path">The file it replaces.</param>
     /// <param name="bytes">Its bytes.</param>
-    /// <param name="replaced">The replaced file's access, or <see langword="null"/> for that of a new file.</param>
-    /// <param name="created">Called once it is created, before its content is written; for tests.</param>
+    /// <param name="keepAccess">Whether the file keeps its access, or gets that of a new file.</param>
+    /// <param name="replacing">The bytes the file must still hold, or <see langword="null"/>.</param>
+    /// <param name="created">Called once the temporary file is created, before its content is written; for tests.</param>
+    /// <param name="move">Moves the temporary file over the file.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A task that completes when the file is written.</returns>
+    /// <returns>A task that completes when the file is replaced.</returns>
     [UnsupportedOSPlatform("windows")]
-    private static async Task CreateOnUnixAsync(string tempPath, string path, ReadOnlyMemory<byte> bytes, UnixAccess? replaced, Func<string, Task>? created, CancellationToken cancellationToken)
+    private static async Task ReplaceOnUnixAsync(string path, string tempPath, ReadOnlyMemory<byte> bytes, bool keepAccess, byte[]? replacing, Func<string, Task>? created, Action<string, string> move, CancellationToken cancellationToken)
     {
+        var replaced = keepAccess ? AccessOnUnix(path) : null;
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.Asynchronous };
         if (replaced is not null)
             options.UnixCreateMode = PrivateFile;
@@ -164,13 +179,25 @@ internal static class AtomicFile
             if (created is not null)
                 await created(tempPath).ConfigureAwait(false);
             await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-            if (mode is { } final)
-                File.SetUnixFileMode(stream.SafeFileHandle, final);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await MoveIntoPlaceAsync(path, tempPath, replacing, CopyAccessAgainAsync, move, cancellationToken).ConfigureAwait(false);
+
+            // Closed to everyone else first, so that a list that is removed does not leave its mask as the group's permissions.
+            async Task CopyAccessAgainAsync()
+            {
+                if (mode is null)
+                    return;
+
+                File.SetUnixFileMode(stream.SafeFileHandle, PrivateFile);
+                if (AccessOnUnix(path) is { } now)
+                    mode = await CopyAccessAsync(path, tempPath, stream.SafeFileHandle, now, cancellationToken).ConfigureAwait(false);
+                File.SetUnixFileMode(stream.SafeFileHandle, mode.Value);
+            }
         }
     }
 
-    /// <summary>Gives an empty temporary file the access list of the file it replaces, and returns the mode to give it once
-    /// it is written.</summary>
+    /// <summary>Gives a temporary file that only its user can open the access list of the file it replaces, and returns the
+    /// mode to give it once it is written.</summary>
     /// <param name="path">The replaced file.</param>
     /// <param name="tempPath">The temporary file.</param>
     /// <param name="temporary">The temporary file, open.</param>
@@ -218,26 +245,36 @@ internal static class AtomicFile
             : replaced.Mode & ~(GroupBits | OtherBits);
     }
 
-    /// <summary>Creates a temporary file with its bytes on Windows, with the given access rules: set while the file is
-    /// still empty, by its path, so that the folder's inherited rules are applied as to any file (a file created with rules
-    /// of its own inherits none).</summary>
+    /// <summary>Writes a file atomically on Windows. The temporary file gets its access rules while it is still empty, and
+    /// again before each attempt to replace the file when that file's rules changed meanwhile.</summary>
+    /// <param name="path">The file.</param>
     /// <param name="tempPath">The temporary file.</param>
     /// <param name="bytes">Its bytes.</param>
-    /// <param name="access">Its access rules, or <see langword="null"/> for the folder's inherited ones.</param>
-    /// <param name="created">Called once it has its rules, before its content is written; for tests.</param>
+    /// <param name="keepAccess">Whether the file keeps its access rules, or gets those of a new file.</param>
+    /// <param name="replacing">The bytes the file must still hold, or <see langword="null"/>.</param>
+    /// <param name="created">Called once the temporary file has its rules, before its content is written; for tests.</param>
+    /// <param name="move">Moves the temporary file over the file.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A task that completes when the file is written.</returns>
+    /// <returns>A task that completes when the file is replaced.</returns>
     [SupportedOSPlatform("windows")]
-    private static async Task CreateOnWindowsAsync(string tempPath, ReadOnlyMemory<byte> bytes, FileSecurity? access, Func<string, Task>? created, CancellationToken cancellationToken)
+    private static async Task ReplaceOnWindowsAsync(string path, string tempPath, ReadOnlyMemory<byte> bytes, bool keepAccess, byte[]? replacing, Func<string, Task>? created, Action<string, string> move, CancellationToken cancellationToken)
     {
+        var access = keepAccess ? new WindowsReplacementAccess(path, tempPath) : null;
         var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous);
         await using (stream.ConfigureAwait(false))
         {
-            if (access is not null)
-                new FileInfo(tempPath).SetAccessControl(access);
+            access?.Give();
             if (created is not null)
                 await created(tempPath).ConfigureAwait(false);
             await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        }
+
+        await MoveIntoPlaceAsync(path, tempPath, replacing, CopyAccessAgainAsync, move, cancellationToken).ConfigureAwait(false);
+
+        Task CopyAccessAgainAsync()
+        {
+            access?.Give();
+            return Task.CompletedTask;
         }
     }
 
@@ -334,65 +371,5 @@ internal static class AtomicFile
     /// <summary>Returns the file that a link leads to in the end, or the file itself when it is not a link.</summary>
     /// <param name="path">The file.</param>
     /// <returns>The path of the file whose access counts.</returns>
-    private static string TargetOf(string path) => File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
-
-    /// <summary>Reads the access rules of a file, or of the file a link leads to.</summary>
-    /// <param name="path">The file.</param>
-    /// <returns>Its access rules.</returns>
-    [SupportedOSPlatform("windows")]
-    private static FileSecurity ReadAccess(string path) => new FileInfo(TargetOf(path)).GetAccessControl(AccessControlSections.Access);
-
-    /// <summary>
-    /// Returns the access rules a replacement of a file gets: the file's own (not inherited) rules, with the file's choice
-    /// to inherit the folder's rules or not. None (the folder's, as a new file gets) for a file that does not exist, a file
-    /// with only the folder's rules, and a file on a file system without access rules (a FAT drive, or a share such as
-    /// <c>\\wsl.localhost</c>, where reading them fails with an <see cref="InvalidOperationException"/> or a
-    /// <see cref="NotSupportedException"/>). Its user's only when they cannot be read otherwise, so that a replacement never
-    /// opens the content to more users; but the folder's when the file is gone by then (another evaluation deleted it).
-    /// </summary>
-    /// <param name="path">The file.</param>
-    /// <param name="read">Reads a file's access rules (<see cref="ReadAccess"/>, or a stand-in in tests).</param>
-    /// <returns>The rules, or <see langword="null"/> for the folder's.</returns>
-    [SupportedOSPlatform("windows")]
-    internal static FileSecurity? AccessOf(string path, Func<string, FileSecurity> read)
-    {
-        if (!File.Exists(path))
-            return null;
-
-        FileSecurity replaced;
-        try
-        {
-            replaced = read(path);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException)
-        {
-            return null;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return File.Exists(path) ? OwnerOnly() : null;
-        }
-
-        var own = replaced.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier));
-        if (!replaced.AreAccessRulesProtected && own.Count is 0)
-            return null;
-
-        var access = new FileSecurity();
-        access.SetAccessRuleProtection(replaced.AreAccessRulesProtected, preserveInheritance: false);
-        foreach (FileSystemAccessRule rule in own)
-            access.AddAccessRule(rule);
-        return access;
-    }
-
-    /// <summary>Returns access rules that let only this process's user in.</summary>
-    /// <returns>The rules.</returns>
-    [SupportedOSPlatform("windows")]
-    private static FileSecurity OwnerOnly()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        var access = new FileSecurity();
-        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
-        return access;
-    }
+    internal static string TargetOf(string path) => File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
 }

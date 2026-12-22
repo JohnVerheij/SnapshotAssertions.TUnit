@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -202,9 +203,9 @@ internal sealed class AtomicFileTests
     }
 
     /// <summary>On Windows, a file whose access rules cannot be read gets a replacement that only its user can open; a
-    /// file that does not exist, one that is deleted before its rules are read, one with only the folder's rules and one on a file system without rules (where the read
-    /// fails with an <see cref="InvalidOperationException"/> or a <see cref="NotSupportedException"/>) get the folder's
-    /// rules.</summary>
+    /// file that does not exist, one that is deleted before its rules are read, and one on a file system without rules (where
+    /// the read fails with an <see cref="InvalidOperationException"/> or a <see cref="NotSupportedException"/>) have no rules
+    /// to keep.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task AccessOf_UnreadableOrMissing(CancellationToken ct)
@@ -222,20 +223,20 @@ internal sealed class AtomicFileTests
             await File.WriteAllTextAsync(path, "old", ct);
             using var identity = WindowsIdentity.GetCurrent();
 
-            var access = AtomicFile.AccessOf(path, static _ => throw new UnauthorizedAccessException("denied"));
+            var access = WindowsReplacementAccess.AccessOf(path, static _ => throw new UnauthorizedAccessException("denied"));
 
-            await Assert.That(AtomicFile.AccessOf(path, static _ => throw new IOException("read"))?.AreAccessRulesProtected).IsTrue();
+            await Assert.That(WindowsReplacementAccess.AccessOf(path, static _ => throw new IOException("read"))?.AreAccessRulesProtected).IsTrue();
             await Assert.That(access).IsNotNull();
             await Assert.That(access!.AreAccessRulesProtected).IsTrue();
             var rule = access.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>().Single();
             await Assert.That(rule.IdentityReference).IsEqualTo(identity.User!);
             await Assert.That(rule.FileSystemRights).IsEqualTo(FileSystemRights.FullControl);
             await Assert.That(rule.AccessControlType).IsEqualTo(AccessControlType.Allow);
-            await Assert.That(AtomicFile.AccessOf(Path.Combine(folder, "absent.cs"), static _ => throw new InvalidOperationException("read"))).IsNull();
-            await Assert.That(AtomicFile.AccessOf(path, static _ => throw new InvalidOperationException("Method failed with unexpected error code 1."))).IsNull();
-            await Assert.That(AtomicFile.AccessOf(path, static _ => throw new NotSupportedException("no rules"))).IsNull();
-            await Assert.That(AtomicFile.AccessOf(path, ReadRules)).IsNull();
-            await Assert.That(AtomicFile.AccessOf(path, ReadRulesOnceDeleted)).IsNull();
+            await Assert.That(WindowsReplacementAccess.AccessOf(Path.Combine(folder, "absent.cs"), static _ => throw new InvalidOperationException("read"))).IsNull();
+            await Assert.That(WindowsReplacementAccess.AccessOf(path, static _ => throw new InvalidOperationException("Method failed with unexpected error code 1."))).IsNull();
+            await Assert.That(WindowsReplacementAccess.AccessOf(path, static _ => throw new NotSupportedException("no rules"))).IsNull();
+            await Assert.That(WindowsReplacementAccess.AccessOf(path, ReadRules)?.AreAccessRulesProtected).IsFalse();
+            await Assert.That(WindowsReplacementAccess.AccessOf(path, ReadRulesOnceDeleted)).IsNull();
         }
         finally
         {
@@ -455,6 +456,198 @@ internal sealed class AtomicFileTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>On Windows a file whose inherited rules are not those of the folder that its replacement is created in keeps
+    /// its own access: the target of a link in another folder, and a file that was moved there from another folder. The
+    /// folder's rule for others does not open the replacement.</summary>
+    /// <param name="link">Whether the file is replaced through a link, or was moved.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Write_RulesInheritedFromAnotherFolder(bool link, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var closed = Directory.CreateDirectory(Path.Combine(folder, "closed")).FullName;
+            var open = Directory.CreateDirectory(Path.Combine(folder, "open"));
+            var security = open.GetAccessControl(AccessControlSections.Access);
+            var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+            security.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.Read, InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            open.SetAccessControl(security);
+            var original = Path.Combine(closed, "Tests.cs");
+            var path = Path.Combine(open.FullName, "Tests.cs");
+            await File.WriteAllTextAsync(original, "old", ct);
+            var before = Rules(original);
+            try
+            {
+                if (link)
+                    File.CreateSymbolicLink(path, original);
+                else
+                    File.Move(original, path);
+            }
+            catch (Exception failure) when (link && failure is IOException or UnauthorizedAccessException)
+            {
+                Skip.Test("This process may not create a symbolic link: " + failure.Message);
+            }
+
+            await AtomicFile.WriteAsync(path, "new"u8.ToArray(), ct);
+
+            var control = Path.Combine(open.FullName, "control.cs");
+            await File.WriteAllTextAsync(control, "new", ct);
+            await Assert.That(Rules(control)).Contains(everyone.Value, StringComparison.Ordinal);
+            await Assert.That(Rules(path)).IsEqualTo(before);
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        [SupportedOSPlatform("windows")]
+        static string Rules(string file)
+        {
+            var rules = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (FileSystemAccessRule rule in ReadRules(file).GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+                rules.Add($"{rule.IdentityReference} {rule.AccessControlType} {rule.FileSystemRights}");
+            return string.Join(", ", rules);
+        }
+    }
+
+    /// <summary>A file whose access is taken away while its replacement is written, or while another process blocks the move,
+    /// keeps the new access: the replacement gets the access that the file has just before each attempt.</summary>
+    /// <param name="blocked">Whether the access changes while the move is blocked, or before the content is written.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Replace_AccessChangedMeanwhile_Kept(bool blocked, CancellationToken ct)
+    {
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            if (!OperatingSystem.IsWindows())
+                Mode(path, "644");
+            string? closed = null;
+            var attempts = 0;
+
+            await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: "old"u8.ToArray(), created: _ =>
+            {
+                if (!blocked)
+                    closed = Close(path);
+                return Task.CompletedTask;
+            }, move: (source, target) =>
+            {
+                attempts++;
+                if (blocked && attempts is 1)
+                {
+                    closed = Close(path);
+                    throw new IOException("used by another process");
+                }
+
+                Move(source, target);
+            }, ct);
+
+            await Assert.That(attempts).IsEqualTo(blocked ? 2 : 1);
+            await Assert.That(OperatingSystem.IsWindows() ? Access(path) : OctalText(File.GetUnixFileMode(path))).IsEqualTo(closed);
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static string Close(string file) => OperatingSystem.IsWindows() ? PrivateRules(file) : Mode(file, "600");
+    }
+
+    /// <summary>A file that another evaluation deletes while its replacement is written gets that replacement with the access
+    /// it had.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Replace_FileDeletedMeanwhile_KeepsItsAccess(CancellationToken ct)
+    {
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            var before = OperatingSystem.IsWindows() ? PrivateRules(path) : Mode(path, "640");
+
+            await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: null, created: _ =>
+            {
+                File.Delete(path);
+                return Task.CompletedTask;
+            }, Move, ct);
+
+            await Assert.That(OperatingSystem.IsWindows() ? Access(path) : OctalText(File.GetUnixFileMode(path))).IsEqualTo(before);
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>On Linux an access list that is taken off the file while its replacement is written is not on the
+    /// replacement, and the list's mask is not left as the permissions of the file's group.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Replace_AccessListRemovedMeanwhile_Linux(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip.Test("Access lists of Linux.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            if (!SetLinuxList(path, "system.posix_acl_access", user: 54321))
+            {
+                Skip.Test("A file system without access lists.");
+                return;
+            }
+
+            var hadList = false;
+            await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: null, created: temp =>
+            {
+                hadList = LinuxList(temp) is not null;
+                RemoveList(path);
+                return Task.CompletedTask;
+            }, Move, ct);
+
+            await Assert.That(hadList).IsTrue();
+            await Assert.That(LinuxList(path)).IsNull();
+            await Assert.That(OctalText(File.GetUnixFileMode(path))).IsEqualTo("600");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static void RemoveList(string file)
+        {
+            if (!OperatingSystem.IsLinux())
+                throw new PlatformNotSupportedException();
+
+            using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+            if (!UnixAccessLists.TryWriteOnLinux(handle, list: null))
+                throw new IOException("The access list cannot be removed.");
+            File.SetUnixFileMode(handle, Octal("600"));
         }
     }
 

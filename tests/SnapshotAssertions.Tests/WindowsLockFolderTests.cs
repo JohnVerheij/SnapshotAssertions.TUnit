@@ -213,6 +213,62 @@ internal sealed class WindowsLockFolderTests
         }
     }
 
+    /// <summary>A repair that stops before the folder is private has already taken the rules of their own from the files in
+    /// it, and the next check repairs the rest: a private folder never holds a file that a stopped repair left open. A file that is
+    /// added meanwhile is repaired too, and one that is deleted meanwhile does not stop it.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Ensure_StoppedRepair_FilesFirst(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var root = CreateFolder();
+        try
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, "SnapshotAssertions-user")).FullName;
+            var file = new FileInfo(Path.Combine(folder, "journal.txt"));
+            var added = new FileInfo(Path.Combine(folder, "added-meanwhile.txt"));
+            WriteOpenFile(file);
+            using var identity = WindowsIdentity.GetCurrent();
+            var ownRulesWhenPrivate = -1;
+
+            WindowsLockFolder.Ensure(folder, (directory, access) =>
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    ownRulesWhenPrivate = file.GetAccessControl().GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)).Count;
+                    WriteOpenFile(added);
+                    directory.SetAccessControl(access);
+                }
+            });
+
+            WindowsLockFolder.InheritOnly(new FileInfo(Path.Combine(folder, "deleted-meanwhile.txt")));
+
+            await Assert.That(ownRulesWhenPrivate).IsEqualTo(0);
+            await Assert.That(WindowsLockFolder.IsPrivate(new DirectoryInfo(folder).GetAccessControl(), identity.User!)).IsTrue();
+            await Assert.That(OnlyUser(file.GetAccessControl(), identity.User!)).IsTrue();
+            await Assert.That(OnlyUser(added.GetAccessControl(), identity.User!)).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+
+        [SupportedOSPlatform("windows")]
+        static void WriteOpenFile(FileInfo file)
+        {
+            File.WriteAllText(file.FullName, "copy");
+            var open = file.GetAccessControl();
+            var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+            open.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.Read, AccessControlType.Allow));
+            file.SetAccessControl(open);
+        }
+    }
+
     /// <summary>While the lock folder is pinned, neither it nor the folder above it can be renamed, and files can still be
     /// written in it; once the pin is released both can. A folder that does not exist cannot be pinned.</summary>
     /// <param name="ct">The test's token.</param>
