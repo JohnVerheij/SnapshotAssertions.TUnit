@@ -9,38 +9,40 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// Gives a temporary file on Windows the access rules of the file it is to replace. Rules that the replaced file inherits
-/// are the same on the temporary file when both take them from one folder, and stay inherited. Where they differ (the
-/// target of a link in another folder, or a file that was moved into the folder with the rules of its old one), the
-/// temporary file gets a copy of every rule and inherits none, so that the folder lets no one in whom the replaced file kept
-/// out.
+/// are the same on the temporary file when both take them from one folder, and stay inherited. Otherwise (the target of a
+/// link, or a file that was moved into the folder with the rules of its old one) the temporary file gets a copy of every
+/// rule and inherits none, so that the folder lets no one in whom the replaced file kept out.
 /// </summary>
 /// <param name="path">The file to replace.</param>
 /// <param name="temporaryPath">The temporary file, new, so that it has only the rules of its folder.</param>
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsReplacementAccess(string path, string temporaryPath)
 {
-    /// <summary>The replaced file's rules that the temporary file has now, or <see langword="null"/> before it has them.</summary>
-    private string? _given;
+    /// <summary>Whether the temporary file got its rules before, so that it can hold the content by now.</summary>
+    private bool _given;
 
-    /// <summary>The rules that a file inherits from the temporary file's folder, or <see langword="null"/> before they are
-    /// read.</summary>
-    private string? _folderRules;
-
-    /// <summary>Gives the temporary file the rules that the replaced file has now, unless it has them already. It keeps its
-    /// rules when there is no file to replace, or none with access rules (<see cref="AccessOf"/>).</summary>
+    /// <summary>
+    /// Gives the temporary file the rules that the replaced file has now, unless it has them already. It keeps its rules when
+    /// there is no file to replace, or none with access rules (<see cref="AccessOf"/>).
+    /// <para>
+    /// Only the first time, while the file is empty, can it get rules that it inherits: those are the folder's at the moment
+    /// they are set, whatever was read before. Later it gets a copy, so that no change of the folder can open the content.
+    /// </para>
+    /// </summary>
     internal void Give()
     {
         if (AccessOf(path, ReadAccess) is not { } replaced)
             return;
 
-        var rules = RulesOf(replaced);
-        if (string.Equals(rules, _given, StringComparison.Ordinal))
+        var temporary = new FileInfo(temporaryPath);
+        var current = temporary.GetAccessControl(AccessControlSections.Access);
+        if (_given && HasRulesOf(replaced, current))
             return;
 
-        var temporary = new FileInfo(temporaryPath);
-        _folderRules ??= InheritedRulesOf(temporary.GetAccessControl(AccessControlSections.Access));
-        temporary.SetAccessControl(ReplacementAccess(replaced, _folderRules));
-        _given = rules;
+        var inherits = !_given && new FileInfo(path).LinkTarget is null
+            && string.Equals(RulesOf(replaced, includeExplicit: false), RulesOf(current, includeExplicit: false), StringComparison.Ordinal);
+        temporary.SetAccessControl(ReplacementAccess(replaced, inherits));
+        _given = true;
     }
 
     /// <summary>
@@ -72,16 +74,36 @@ internal sealed class WindowsReplacementAccess(string path, string temporaryPath
         }
     }
 
-    /// <summary>Returns the rules for a replacement: the replaced file's, inherited where the folder passes on the same
-    /// ones, else all of them as its own.</summary>
+    /// <summary>Returns access rules that let only this process's user in.</summary>
+    /// <returns>The rules, new for each file: setting them on a file marks them as set.</returns>
+    internal static FileSecurity OwnerOnly()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var access = new FileSecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        return access;
+    }
+
+    /// <summary>Returns whether a replacement already has the rules of the file it replaces, and inherits the same ones. One
+    /// that got a copy of inherited rules does not, and gets the copy again.</summary>
     /// <param name="replaced">The replaced file's rules.</param>
-    /// <param name="folderRules">The rules that a file inherits from the replacement's folder.</param>
+    /// <param name="current">The replacement's rules.</param>
+    /// <returns><see langword="true"/> when it has them.</returns>
+    private static bool HasRulesOf(FileSecurity replaced, FileSecurity current)
+        => current.AreAccessRulesProtected == replaced.AreAccessRulesProtected
+            && string.Equals(RulesOf(replaced, includeExplicit: true), RulesOf(current, includeExplicit: true), StringComparison.Ordinal);
+
+    /// <summary>Returns the rules for a replacement: the replaced file's.</summary>
+    /// <param name="replaced">The replaced file's rules.</param>
+    /// <param name="inherits">Whether the replacement inherits the rules that the replaced file inherits, rather than getting
+    /// them as its own.</param>
     /// <returns>The rules.</returns>
-    private static FileSecurity ReplacementAccess(FileSecurity replaced, string folderRules)
+    private static FileSecurity ReplacementAccess(FileSecurity replaced, bool inherits)
     {
         var access = new FileSecurity();
         access.SetSecurityDescriptorBinaryForm(replaced.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
-        if (!replaced.AreAccessRulesProtected && !string.Equals(InheritedRulesOf(replaced), folderRules, StringComparison.Ordinal))
+        if (!inherits && !replaced.AreAccessRulesProtected)
             access.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
         return access;
     }
@@ -91,30 +113,23 @@ internal sealed class WindowsReplacementAccess(string path, string temporaryPath
     /// <returns>Its access rules.</returns>
     private static FileSecurity ReadAccess(string path) => new FileInfo(AtomicFile.TargetOf(path)).GetAccessControl(AccessControlSections.Access);
 
-    /// <summary>Writes access rules as text, in the security descriptor language.</summary>
-    /// <param name="access">The rules.</param>
-    /// <returns>The text.</returns>
-    private static string RulesOf(FileSecurity access) => access.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
-
-    /// <summary>Writes the inherited rules among a file's access rules as text, in their order.</summary>
+    /// <summary>Writes a file's access rules as text, in their order and with whether they are inherited.</summary>
     /// <param name="access">The file's rules.</param>
-    /// <returns>The text, empty without inherited rules.</returns>
-    private static string InheritedRulesOf(FileSecurity access)
+    /// <param name="includeExplicit">Whether to write the file's own rules too, or only those it inherits.</param>
+    /// <returns>The text, empty without rules.</returns>
+    private static string RulesOf(FileSecurity access, bool includeExplicit)
     {
         var text = new StringBuilder();
-        foreach (FileSystemAccessRule rule in access.GetAccessRules(includeExplicit: false, includeInherited: true, typeof(SecurityIdentifier)))
-            text.Append(rule.IdentityReference.Value).Append(' ').Append(rule.AccessControlType).Append(' ').Append(rule.FileSystemRights).Append('\n');
-        return text.ToString();
-    }
+        foreach (var rule in new RawSecurityDescriptor(access.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl!)
+        {
+            if (!includeExplicit && !rule.IsInherited)
+                continue;
 
-    /// <summary>Returns access rules that let only this process's user in.</summary>
-    /// <returns>The rules.</returns>
-    private static FileSecurity OwnerOnly()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        var access = new FileSecurity();
-        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
-        return access;
+            var bytes = new byte[rule.BinaryLength];
+            rule.GetBinaryForm(bytes, 0);
+            text.Append(Convert.ToHexString(bytes)).Append('\n');
+        }
+
+        return text.ToString();
     }
 }

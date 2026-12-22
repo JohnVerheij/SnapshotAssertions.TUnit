@@ -25,9 +25,10 @@ namespace SnapshotAssertions;
 /// entries the folder passes on to a new file let no one in; and it gets the replaced file's mode before it replaces it. A
 /// replacement in another group gets less where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one
 /// whose access list cannot be copied is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again
-/// just before each attempt to replace the file, so that a change of it meanwhile is kept. A file that does not exist yet, or
-/// that another evaluation deletes before its access is read, gets the defaults of the folder and the process, as any new
-/// file does. For a link, the replaced file is the file it leads to; the link itself becomes a file.
+/// just before each attempt to replace the file, so that a change of it meanwhile is kept; only a change in the instant
+/// between that copy and the replace is not. A file that does not exist yet, or that another evaluation deletes before its
+/// access is read, gets the defaults of the folder and the process, as any new file does. For a link, the replaced file is
+/// the file it leads to; the link itself becomes a file.
 /// </para>
 /// </summary>
 internal static class AtomicFile

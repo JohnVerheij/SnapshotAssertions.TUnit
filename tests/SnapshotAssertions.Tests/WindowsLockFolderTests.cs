@@ -213,12 +213,74 @@ internal sealed class WindowsLockFolderTests
         }
     }
 
-    /// <summary>A repair that stops before the folder is private has already taken the rules of their own from the files in
-    /// it, and the next check repairs the rest: a private folder never holds a file that a stopped repair left open. A file that is
-    /// added meanwhile is repaired too, and one that is deleted meanwhile does not stop it.</summary>
+    /// <summary>A repair that stops because the folder's rules cannot be changed has closed every file in it and opened none,
+    /// also not one that was closed before; the next check repairs the rest, and the files then inherit the folder's rules.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Ensure_StoppedRepair_FilesFirst(CancellationToken ct)
+    public async Task Ensure_RepairStops_NextCheckFinishesIt(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var root = CreateFolder();
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var user = identity.User!;
+            var directory = Directory.CreateDirectory(Path.Combine(root, "SnapshotAssertions-user"));
+            var security = directory.GetAccessControl(AccessControlSections.Access);
+            security.AddAccessRule(EveryoneRead(InheritanceFlags.ObjectInherit));
+            directory.SetAccessControl(security);
+            var closed = new FileInfo(Path.Combine(directory.FullName, "closed.txt"));
+            var inheriting = new FileInfo(Path.Combine(directory.FullName, "inheriting.txt"));
+            var open = new FileInfo(Path.Combine(directory.FullName, "open.txt"));
+            FileInfo[] files = [closed, inheriting, open];
+            foreach (var file in files)
+                await File.WriteAllTextAsync(file.FullName, "copy", ct);
+            var own = new FileSecurity();
+            own.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            own.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+            closed.SetAccessControl(own);
+            var everyone = open.GetAccessControl(AccessControlSections.Access);
+            everyone.AddAccessRule(EveryoneRead(InheritanceFlags.None));
+            open.SetAccessControl(everyone);
+            await Assert.That(ClosedFiles()).IsEqualTo("closed.txt");
+
+            await Assert.That(() =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        WindowsLockFolder.Ensure(directory.FullName, static (_, _) => throw new UnauthorizedAccessException("denied"));
+                }).Throws<IOException>();
+
+            await Assert.That(ClosedFiles()).IsEqualTo("closed.txt inheriting.txt open.txt");
+            await Assert.That(WindowsLockFolder.IsPrivate(directory.GetAccessControl(), user)).IsFalse();
+
+            WindowsLockFolder.Ensure(directory.FullName);
+
+            await Assert.That(ClosedFiles()).IsEqualTo("closed.txt inheriting.txt open.txt");
+            await Assert.That(files.Any(static file => OperatingSystem.IsWindows() && file.GetAccessControl().AreAccessRulesProtected)).IsFalse();
+            await Assert.That(WindowsLockFolder.IsPrivate(directory.GetAccessControl(), user)).IsTrue();
+
+            string ClosedFiles() => string.Join(' ', files.Where(file => OperatingSystem.IsWindows() && OnlyUser(file.GetAccessControl(), user)).Select(static file => file.Name));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+
+        [SupportedOSPlatform("windows")]
+        static FileSystemAccessRule EveryoneRead(InheritanceFlags inheritance)
+            => new(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.Read, inheritance, PropagationFlags.None, AccessControlType.Allow);
+    }
+
+    /// <summary>A repair closes the files before it changes the folder, so that a private folder never holds a file that a
+    /// stopped repair left open. A file that is added meanwhile is closed too, and one that is gone does not stop it.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Ensure_ClosesTheFilesFirst(CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -234,21 +296,21 @@ internal sealed class WindowsLockFolderTests
             var added = new FileInfo(Path.Combine(folder, "added-meanwhile.txt"));
             WriteOpenFile(file);
             using var identity = WindowsIdentity.GetCurrent();
-            var ownRulesWhenPrivate = -1;
+            var closedFirst = false;
 
             WindowsLockFolder.Ensure(folder, (directory, access) =>
             {
                 if (OperatingSystem.IsWindows())
                 {
-                    ownRulesWhenPrivate = file.GetAccessControl().GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)).Count;
+                    closedFirst = OnlyUser(file.GetAccessControl(), identity.User!);
                     WriteOpenFile(added);
                     directory.SetAccessControl(access);
                 }
             });
 
-            WindowsLockFolder.InheritOnly(new FileInfo(Path.Combine(folder, "deleted-meanwhile.txt")));
+            WindowsLockFolder.SetAccess(new FileInfo(Path.Combine(folder, "gone.txt")), WindowsReplacementAccess.OwnerOnly());
 
-            await Assert.That(ownRulesWhenPrivate).IsEqualTo(0);
+            await Assert.That(closedFirst).IsTrue();
             await Assert.That(WindowsLockFolder.IsPrivate(new DirectoryInfo(folder).GetAccessControl(), identity.User!)).IsTrue();
             await Assert.That(OnlyUser(file.GetAccessControl(), identity.User!)).IsTrue();
             await Assert.That(OnlyUser(added.GetAccessControl(), identity.User!)).IsTrue();

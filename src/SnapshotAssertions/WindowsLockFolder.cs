@@ -52,11 +52,14 @@ internal static class WindowsLockFolder
         var notPrivate = Message("The lock folder '{0}' lets other users in, and its access rules cannot be changed. SnapshotAssertions keeps copies of source files there, so it uses only a folder that no other user can reach: remove the folder, so that it is created again for you only.", directory.FullName);
         try
         {
-            // The files first: when that stops halfway, the folder is still not private, so the next check repairs it again.
-            // And once more after it, for a file that was added or opened in between.
-            InheritOnly(directory);
+            // The files first, each with rules of its own: when that stops halfway, no file is more open than it was, and the
+            // folder is still not private, so the next check repairs it again. Then the folder, and then the files take its
+            // rules, also one that was added or opened in between.
+            foreach (var file in directory.EnumerateFiles())
+                SetAccess(file, WindowsReplacementAccess.OwnerOnly());
             setAccess(directory, PrivateAccess(user, withOwner: false));
-            InheritOnly(directory);
+            foreach (var file in directory.EnumerateFiles())
+                InheritOnly(file);
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -80,30 +83,25 @@ internal static class WindowsLockFolder
         return WindowsFinalPath.Of(folder) ?? folder;
     }
 
-    /// <summary>Gives every file in the lock folder only the rules it inherits from the folder
-    /// (<see cref="InheritOnly(FileInfo)"/>).</summary>
-    /// <param name="folder">The lock folder.</param>
-    private static void InheritOnly(DirectoryInfo folder)
+    /// <summary>Gives a file in the private lock folder only the rules it inherits from the folder: a file with rules of its
+    /// own could let others read it, as Windows lets anyone pass through a folder they cannot read to a file they can.</summary>
+    /// <param name="file">The file.</param>
+    private static void InheritOnly(FileInfo file)
     {
-        foreach (var file in folder.EnumerateFiles())
-            InheritOnly(file);
+        var inherited = new FileSecurity();
+        inherited.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+        SetAccess(file, inherited);
     }
 
-    /// <summary>Gives a file in the lock folder only the rules it inherits from the folder: a file with rules of its own
-    /// (also one that does not inherit) could let others read it, as Windows lets anyone pass through a folder they cannot
-    /// read to a file they can. A file that is gone by then, such as another process's write check, needs none.</summary>
+    /// <summary>Sets the access rules of a file in the lock folder. A file that is gone by then, such as another process's
+    /// write check, needs none.</summary>
     /// <param name="file">The file.</param>
-    internal static void InheritOnly(FileInfo file)
+    /// <param name="access">Its rules.</param>
+    internal static void SetAccess(FileInfo file, FileSecurity access)
     {
         try
         {
-            var access = file.GetAccessControl(AccessControlSections.Access);
-            if (!access.AreAccessRulesProtected && access.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)).Count is 0)
-                return;
-
-            var inherited = new FileSecurity();
-            inherited.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
-            file.SetAccessControl(inherited);
+            file.SetAccessControl(access);
         }
         catch (FileNotFoundException)
         {

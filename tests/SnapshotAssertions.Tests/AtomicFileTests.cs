@@ -500,8 +500,14 @@ internal sealed class AtomicFileTests
                 Skip.Test("This process may not create a symbolic link: " + failure.Message);
             }
 
-            await AtomicFile.WriteAsync(path, "new"u8.ToArray(), ct);
+            var openBeforeWritten = true;
+            await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: null, created: temporary =>
+            {
+                openBeforeWritten = OperatingSystem.IsWindows() && EveryoneReads(temporary);
+                return Task.CompletedTask;
+            }, Move, ct);
 
+            await Assert.That(openBeforeWritten).IsFalse();
             var control = Path.Combine(open.FullName, "control.cs");
             await File.WriteAllTextAsync(control, "new", ct);
             await Assert.That(Rules(control)).Contains(everyone.Value, StringComparison.Ordinal);
@@ -569,6 +575,121 @@ internal sealed class AtomicFileTests
         }
 
         static string Close(string file) => OperatingSystem.IsWindows() ? PrivateRules(file) : Mode(file, "600");
+    }
+
+    /// <summary>On Windows a folder that starts to let others in while the move is blocked does not open the replacement of a
+    /// file that keeps them out: one that an editor puts in its place from another folder, with the rules it inherited there
+    /// or with rules of its own only, and the target of a link in another folder.</summary>
+    /// <param name="replaced">The file to replace: the target of a link, or one that is moved into the folder meanwhile, with
+    /// or without inherited rules.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("link")]
+    [Arguments("moved, inherited rules")]
+    [Arguments("moved, own rules")]
+    public async Task Replace_FolderOpenedMeanwhile_StaysClosed(string replaced, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var opened = Directory.CreateDirectory(Path.Combine(folder, "opened"));
+            var otherFolder = Directory.CreateDirectory(Path.Combine(folder, "other"));
+            if (string.Equals(replaced, "moved, own rules", StringComparison.Ordinal))
+                PassNoRulesOn(otherFolder);
+            var link = string.Equals(replaced, "link", StringComparison.Ordinal);
+            var other = Path.Combine(otherFolder.FullName, "Tests.cs");
+            var path = Path.Combine(opened.FullName, "Tests.cs");
+            await File.WriteAllTextAsync(other, "old", ct);
+            if (link)
+            {
+                LinkOrSkip(path, other);
+            }
+            else
+            {
+                await File.WriteAllTextAsync(path, "old", ct);
+                PrivateRules(path);
+            }
+
+            var openAtAttempts = new List<bool>();
+            await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: "old"u8.ToArray(), created: null, move: (source, target) =>
+            {
+                if (OperatingSystem.IsWindows() && openAtAttempts.Count is 0)
+                {
+                    LetEveryoneRead(opened);
+                    openAtAttempts.Add(EveryoneReads(source));
+                    if (!link)
+                        File.Move(other, path, overwrite: true);
+                    throw new IOException("used by another process");
+                }
+
+                openAtAttempts.Add(OperatingSystem.IsWindows() && EveryoneReads(source));
+                Move(source, target);
+            }, ct);
+
+            var control = Path.Combine(opened.FullName, "control.cs");
+            await File.WriteAllTextAsync(control, "new", ct);
+            await Assert.That(EveryoneReads(control)).IsTrue();
+            await Assert.That(openAtAttempts).IsEquivalentTo([false, false]);
+            await Assert.That(EveryoneReads(path)).IsFalse();
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>On Windows a replacement inherits its rules as the file it replaces does, also when the folder's change
+    /// meanwhile; when that file no longer inherits, the replacement does not either.</summary>
+    /// <param name="change">What changes meanwhile: nothing, the folder's rules, or that the file no longer inherits (and then
+    /// has the same rules of its own), in a folder that passes rules on or in one that passes none on.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("nothing")]
+    [Arguments("folder")]
+    [Arguments("inherits no more")]
+    [Arguments("inherits no more, nothing to inherit")]
+    public async Task Replace_InheritanceChangedMeanwhile_AsTheFile(string change, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            if (change.EndsWith("nothing to inherit", StringComparison.Ordinal))
+                PassNoRulesOn(new DirectoryInfo(folder));
+            var folderChanges = string.Equals(change, "folder", StringComparison.Ordinal);
+            var cut = change.StartsWith("inherits no more", StringComparison.Ordinal);
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+
+            await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: null, created: _ =>
+            {
+                if (OperatingSystem.IsWindows() && cut)
+                    StopInheriting(path);
+                if (OperatingSystem.IsWindows() && folderChanges)
+                    LetEveryoneRead(new DirectoryInfo(folder));
+                return Task.CompletedTask;
+            }, Move, ct);
+
+            await Assert.That(ReadRules(path).AreAccessRulesProtected).IsEqualTo(cut);
+            await Assert.That(EveryoneReads(path)).IsEqualTo(folderChanges);
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>A file that another evaluation deletes while its replacement is written gets that replacement with the access
@@ -666,6 +787,63 @@ internal sealed class AtomicFileTests
         new FileInfo(path).SetAccessControl(owner);
         return Access(path);
     }
+
+    /// <summary>Makes a symbolic link, or skips the test when this process may not.</summary>
+    /// <param name="link">The link.</param>
+    /// <param name="target">The file it leads to.</param>
+    private static void LinkOrSkip(string link, string target)
+    {
+        try
+        {
+            File.CreateSymbolicLink(link, target);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            Skip.Test("This process may not create a symbolic link: " + failure.Message);
+        }
+    }
+
+    /// <summary>Makes the rules that a file inherits its own (Windows).</summary>
+    /// <param name="file">The file.</param>
+    [SupportedOSPlatform("windows")]
+    private static void StopInheriting(string file)
+    {
+        var rules = ReadRules(file);
+        rules.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+        new FileInfo(file).SetAccessControl(rules);
+    }
+
+    /// <summary>Gives a folder rules for its user only that a new file in it does not inherit (Windows).</summary>
+    /// <param name="folder">The folder.</param>
+    [SupportedOSPlatform("windows")]
+    private static void PassNoRulesOn(DirectoryInfo folder)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var access = new DirectorySecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        folder.SetAccessControl(access);
+    }
+
+    /// <summary>Gives a folder a rule that lets everyone read the files in it (Windows).</summary>
+    /// <param name="folder">The folder.</param>
+    [SupportedOSPlatform("windows")]
+    private static void LetEveryoneRead(DirectoryInfo folder)
+    {
+        var access = folder.GetAccessControl(AccessControlSections.Access);
+        var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+        access.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.Read, InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        folder.SetAccessControl(access);
+    }
+
+    /// <summary>Returns whether a file's rules name everyone (Windows).</summary>
+    /// <param name="file">The file.</param>
+    /// <returns><see langword="true"/> when they do.</returns>
+    [SupportedOSPlatform("windows")]
+    private static bool EveryoneReads(string file)
+        => ReadRules(file).GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+            .OfType<FileSystemAccessRule>()
+            .Any(static rule => rule.IdentityReference is SecurityIdentifier sid && sid.IsWellKnown(WellKnownSidType.WorldSid));
 
     /// <summary>Gives a file a mode (Linux, macOS).</summary>
     /// <param name="path">The file.</param>

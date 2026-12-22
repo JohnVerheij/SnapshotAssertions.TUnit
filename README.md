@@ -915,7 +915,8 @@ folder that then replaces the source file. The file keeps who can read it, and t
 than the file it replaces:
 
 - on Windows it gets the source file's access rules before anything is written to it. Rules that the source file inherits
-  from another folder than its own (it is a link, or was moved there) become rules of its own;
+  from another folder than its own (it is a link, or was moved there) become rules of its own, as can rules that change
+  while accept mode writes the file;
 - on Linux and macOS it is created for its user only. Before anything is written to it, it gets an exact copy of the
   source file's access list, or none when the source file has none, so that the entries a folder passes on to a new file
   (a default access list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the
@@ -923,7 +924,8 @@ than the file it replaces:
 - when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
   both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
   cannot be copied, as in a rootless container that has no number for a user in the list;
-- the access is copied again just before the new file replaces the source file, so a change of it meanwhile is kept;
+- the access is copied again just before the new file replaces the source file, so a change of it meanwhile is kept; only
+  a change in the very instant of the replacement is not;
 - on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
   not as the root user in a container, or that user can lose access to them.
 
@@ -982,7 +984,9 @@ it up.
 
 A build that maps source paths (`ContinuousIntegrationBuild=true`, or a `PathMap`) records them as, for example,
 `/_/tests/App.Tests/OrderTests.cs`. Accept mode looks for the rest of such a path under the folders above the test
-binary, nearest first, which finds it with the default `bin/` layout and with `UseArtifactsOutput`.
+binary, nearest first, which finds it with the default `bin/` layout and with `UseArtifactsOutput`. It rewrites the first
+one it finds: a copy of the test file at that path in a nearer folder, such as one that the build puts next to the test
+binary, is then rewritten instead of the source file.
 
 ### The literal accept mode writes
 
