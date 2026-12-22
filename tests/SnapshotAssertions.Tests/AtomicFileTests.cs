@@ -652,6 +652,28 @@ internal sealed class AtomicFileTests
         await Assert.That(OctalText(await AtomicFile.CopyAccessOnLinuxAsync(absent, absent, notOpen, new AtomicFile.UnixAccess(Octal("644"), ListRead: true, List: null), ct))).IsEqualTo("600");
     }
 
+    /// <summary>On Linux a file on a file system without access lists, here one of <c>/proc</c>, has no list, and has none to
+    /// remove.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task AccessList_FileSystemWithoutLists_Linux(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip.Test("Access lists of Linux.");
+            return;
+        }
+
+        const string OnProc = "/proc/self/comm";
+        using var handle = File.OpenHandle(OnProc, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+
+        await Assert.That(UnixAccessLists.TryReadOnLinux(OnProc, out var list)).IsTrue();
+        await Assert.That(list).IsNull();
+        await Assert.That(UnixAccessLists.TryWriteOnLinux(handle, list: null)).IsTrue();
+        await Assert.That(UnixAccessLists.TryWriteOnLinux(handle, [1, 2, 3])).IsFalse();
+    }
+
     /// <summary>A file whose group cannot be read, as another evaluation deleted it, does not count as one of the
     /// replacement's group, so that its replacement gets the narrowed mode; one in the same folder does.</summary>
     /// <param name="ct">The test's token.</param>
@@ -852,6 +874,83 @@ internal sealed class AtomicFileTests
             var output = await RunAsync("/bin/ls", ["-le", file], ct);
             return output[(output.IndexOf('\n', StringComparison.Ordinal) + 1)..];
         }
+    }
+
+    /// <summary>On macOS a list that cannot be read, here at the end of a link to itself, or that cannot be set, here on a
+    /// file that is not open, fails the write with the file and the error number.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task AccessList_CannotBeReadOrWritten_MacOS(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Skip.Test("Access lists of macOS.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            var loop = Path.Combine(folder, "loop.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            File.CreateSymbolicLink(loop, loop);
+            using var notOpen = new SafeFileHandle(new IntPtr(-5), ownsHandle: false);
+
+            await Assert.That(CopyFailure(loop, notOpen)).StartsWith($"The access list of '{loop}' cannot be read (error ");
+            await Assert.That(CopyFailure(path, notOpen)).StartsWith($"The access list of '{path}' cannot be copied onto its replacement (error ");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        [SupportedOSPlatform("macos")]
+        static string CopyFailure(string source, SafeFileHandle target)
+        {
+            try
+            {
+                UnixAccessLists.CopyOnMac(source, target);
+                return "";
+            }
+            catch (IOException exception)
+            {
+                return exception.Message;
+            }
+        }
+    }
+
+    /// <summary>A file system without access lists (error 45 on macOS) has no inherited entries to remove, so only a list of
+    /// the replaced file's own is a failure there; every other error is one.</summary>
+    /// <param name="error">The error number.</param>
+    /// <param name="hasList">Whether the replaced file has a list.</param>
+    /// <param name="throws">Whether the copy fails.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(45, false, false)]
+    [Arguments(45, true, true)]
+    [Arguments(1, false, true)]
+    [Arguments(1, true, true)]
+    public async Task AccessListNotSet_OnlyWithoutListsIsNoFailure(int error, bool hasList, bool throws, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access lists of Linux and macOS.");
+            return;
+        }
+
+        IOException? failure = null;
+        try
+        {
+            UnixAccessLists.ThrowUnlessNothingToRemove("Tests.cs", error, hasList);
+        }
+        catch (IOException exception)
+        {
+            failure = exception;
+        }
+
+        await Assert.That(failure?.Message).IsEqualTo(throws ? $"The access list of 'Tests.cs' cannot be copied onto its replacement (error {error})." : null);
     }
 
     /// <summary>Reads a file's access list on Linux.</summary>

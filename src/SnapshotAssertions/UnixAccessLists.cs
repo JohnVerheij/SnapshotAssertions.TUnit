@@ -119,7 +119,7 @@ internal static class UnixAccessLists
     /// <param name="error">The error number.</param>
     /// <param name="hasList">Whether the replaced file has a list.</param>
     /// <exception cref="IOException">The access list cannot be set.</exception>
-    private static void ThrowUnlessNothingToRemove(string source, int error, bool hasList)
+    internal static void ThrowUnlessNothingToRemove(string source, int error, bool hasList)
     {
         if (hasList || error is not MacNotSupported)
             throw Failure("copied onto its replacement", source, error);
