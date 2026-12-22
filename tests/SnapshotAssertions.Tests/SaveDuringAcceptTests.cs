@@ -11,8 +11,10 @@ namespace SnapshotAssertions.Tests;
 /// <summary>
 /// Pins that accept mode does not overwrite a file that is saved while it writes, from the call to the file: a document
 /// with a block, and a source file with an inline snapshot. An editor stands in as a writer that has the file open without
-/// sharing deletion, which on Windows keeps the replacing move from succeeding until it closes the file. Elsewhere an open
-/// file can be replaced, so nothing makes accept mode wait for the save: <see cref="AtomicFileTests"/> has the check there.
+/// sharing deletion, which on Windows keeps the replacing move from succeeding. It keeps the file open until accept mode has
+/// given up: a file closed right after the save could be replaced in the instant between accept mode's check and its move,
+/// which accept mode does not see. Elsewhere an open file can be replaced, so nothing makes accept mode wait for the save:
+/// <see cref="AtomicFileTests"/> has the check there.
 /// </summary>
 [Timeout(30_000)]
 internal sealed class SaveDuringAcceptTests
@@ -68,12 +70,14 @@ internal sealed class SaveDuringAcceptTests
             var path = Path.Combine(folder, name);
             await File.WriteAllTextAsync(path, text, ct);
 
-            await using var editor = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
-            var save = Task.Factory.StartNew(() => SaveOnceRead(editor, folder, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var exception = await Assert.That(async () => await accept(path)).Throws<IOException>();
-            await save;
+            await using (var editor = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                var save = Task.Factory.StartNew(() => SaveOnceRead(editor, folder, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                var exception = await Assert.That(async () => await accept(path)).Throws<IOException>();
+                await Assert.That(exception!.Message).Contains("changed while accept mode was writing it");
+                await save;
+            }
 
-            await Assert.That(exception!.Message).Contains("changed while accept mode was writing it");
             await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("saved by an editor");
             await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path]);
         }
@@ -83,23 +87,21 @@ internal sealed class SaveDuringAcceptTests
         }
     }
 
-    /// <summary>Waits for accept mode's temporary file, then saves the open file and closes it. On a thread of its own, so
-    /// that a busy thread pool does not delay the save past accept mode's attempts.</summary>
+    /// <summary>Waits for accept mode's temporary file, then saves the open file and leaves it open. On a thread of its own,
+    /// so that a busy thread pool does not delay the save past accept mode's attempts.</summary>
     /// <param name="editor">The open file.</param>
     /// <param name="folder">Its folder.</param>
     /// <param name="ct">The test's token.</param>
     private static void SaveOnceRead(FileStream editor, string folder, CancellationToken ct)
     {
-        using (editor)
+        while (!Directory.EnumerateFiles(folder, "*.tmp").Any())
         {
-            while (!Directory.EnumerateFiles(folder, "*.tmp").Any())
-            {
-                if (ct.WaitHandle.WaitOne(1))
-                    return;
-            }
-
-            editor.SetLength(0);
-            editor.Write("saved by an editor"u8);
+            if (ct.WaitHandle.WaitOne(1))
+                return;
         }
+
+        editor.SetLength(0);
+        editor.Write("saved by an editor"u8);
+        editor.Flush();
     }
 }
