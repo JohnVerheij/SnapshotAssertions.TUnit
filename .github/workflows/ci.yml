@@ -20,13 +20,14 @@ jobs:
     # Shared family CI: build, tests with coverage, license gate, pack, smoke test against the packed
     # package, Native AOT gate. See https://github.com/JohnVerheij/assertions-ci for the inputs and the
     # repository contract.
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@44eb1a86442265f96131915c44e41d184b1c4af8 # ci/coverage-all-systems
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@d931dc75673c2b1f461d28bd334b0c2b7d249a3d # ci/coverage-all-systems
     with:
       package: SnapshotAssertions
       expected-package-files: |
         build/SnapshotAssertions.TUnit.targets
         buildTransitive/SnapshotAssertions.TUnit.targets
       readme-samples: enforce
+      test-macos: false
     permissions:
       contents: read
       id-token: write   # Codecov upload through OIDC
