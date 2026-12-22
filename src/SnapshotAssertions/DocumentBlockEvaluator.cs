@@ -1,14 +1,10 @@
 using System;
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
-using System.Runtime.ExceptionServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
 
 namespace SnapshotAssertions;
 
@@ -24,15 +20,15 @@ namespace SnapshotAssertions;
 /// <para>In accept mode a block that differs is written between the markers, through a temporary file in the document's
 /// folder, so that a reader never sees a half-written document. The rewrite keeps the document's encoding, byte order
 /// mark, and every byte outside the block; the block's lines get the line break of the begin marker's line. The rewrite
-/// replaces the file, so it gets the permissions of a new file, and a document that is itself a symbolic link is not
-/// written (the link would become a file): accept mode refuses it, and the caller passes the path of the file it leads
-/// to. Accepting evaluations of one document run one at a time, within a process and across processes (such as the test
+/// replaces the file and keeps its mode (Linux, macOS) or access rules (Windows). A document that is itself a symbolic
+/// link is not written (the link would become a file): accept mode refuses it, and the caller passes the path of the file
+/// it leads to. Accepting evaluations of one document run one at a time, within a process and across processes (such as the test
 /// processes of the target frameworks of one <c>dotnet test</c> run), so that blocks of one document can be accepted in
 /// parallel. The cross-process lock is a file in the user's lock folder, kept for the next evaluation and shared with
-/// inline snapshots in the same file: on Linux and macOS <c>SnapshotAssertions</c> in the user's cache folder
-/// (<c>$XDG_CACHE_HOME</c>, else <c>~/.cache</c>), for its user only and checked before each use, and on Windows, or
-/// when no cache folder passes the checks, <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder. An evaluation waits up to about 30 seconds
-/// while another process holds it. An evaluation outside accept mode only reads, and takes no lock.</para>
+/// inline snapshots in the same file: <c>SnapshotAssertions</c> in the user's cache folder on Linux and macOS
+/// (<c>$XDG_CACHE_HOME</c>, else <c>~/.cache</c>) and in the local application data folder on Windows, for its user only
+/// and checked before each use, or <c>SnapshotAssertions-&lt;user&gt;</c> in the temporary folder when neither passes the
+/// checks. An evaluation waits up to about 30 seconds while another process holds it. An evaluation outside accept mode only reads, and takes no lock.</para>
 /// </remarks>
 public static class DocumentBlockEvaluator
 {
@@ -55,9 +51,10 @@ public static class DocumentBlockEvaluator
     /// carriage return, or holds a lone surrogate, so that the written block could not be read back.</exception>
     /// <exception cref="InvalidDataException">The document is not valid text in its encoding.</exception>
     /// <exception cref="IOException">The document could not be read or, in accept mode, replaced, or the lock file stayed
-    /// held by another process (after repeated attempts); or, in accept mode, the document is a symbolic link.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the document was refused (after repeated attempts, for the
-    /// replacement).</exception>
+    /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link
+    /// or the lock folder fails its checks.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts, for the
+    /// replacement), the lock file or the lock folder was refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static Task<DocumentBlockResult> EvaluateAsync(
         string actualBlock,
@@ -87,9 +84,10 @@ public static class DocumentBlockEvaluator
     /// carriage return, or holds a lone surrogate, so that the written block could not be read back.</exception>
     /// <exception cref="InvalidDataException">The document is not valid text in its encoding.</exception>
     /// <exception cref="IOException">The document could not be read or, in accept mode, replaced, or the lock file stayed
-    /// held by another process (after repeated attempts); or, in accept mode, the document is a symbolic link.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the document was refused (after repeated attempts, for the
-    /// replacement).</exception>
+    /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link
+    /// or the lock folder fails its checks.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts, for the
+    /// replacement), the lock file or the lock folder was refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async Task<DocumentBlockResult> EvaluateAsync(
         string actualBlock,
@@ -178,7 +176,7 @@ public static class DocumentBlockEvaluator
 
         if (write)
         {
-            await WriteAtomicAsync(fullPath, document.ReplaceBetween(begin, end, block), cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAsync(fullPath, document.ReplaceBetween(begin, end, block), cancellationToken).ConfigureAwait(false);
             return DocumentBlockResult.Accepted(fullPath);
         }
 
@@ -263,35 +261,13 @@ public static class DocumentBlockEvaluator
         return count == block.Length ? -1 : shared;
     }
 
-    /// <summary>Writes a document through a temporary file in its folder, so that a reader never sees it half
-    /// written. Internal for its test, which makes the replacement fail on every platform.</summary>
-    /// <param name="path">The full path of the document.</param>
-    /// <param name="bytes">The document's new bytes.</param>
-    /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A task that completes when the document is replaced.</returns>
-    internal static async Task WriteAtomicAsync(string path, byte[] bytes, CancellationToken cancellationToken)
-    {
-        var tempPath = Path.Join(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            await File.WriteAllBytesAsync(tempPath, bytes, cancellationToken).ConfigureAwait(false);
-            await SnapshotEvaluator.RetryTransientAsync(() => File.Move(tempPath, path, overwrite: true), path, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            // On success the temporary file was moved away; on a failed or canceled write or move this removes it.
-            if (File.Exists(tempPath))
-                File.Delete(tempPath);
-        }
-    }
-
     /// <summary>Returns the path of a document's lock file (<see cref="ExclusiveFileGate.LockFilePath"/>, which the
     /// inline-snapshot writer shares).</summary>
     /// <param name="fullPath">The full path of the document.</param>
     /// <param name="cancellationToken">A token to cancel the wait for the lock folder's resolution.</param>
     /// <returns>The lock file's path.</returns>
     internal static async Task<string> LockFilePathAsync(string fullPath, CancellationToken cancellationToken)
-        => ExclusiveFileGate.LockFilePath(await ExclusiveFileGate.LockFolderAsync(cancellationToken).ConfigureAwait(false), fullPath);
+        => ExclusiveFileGate.LockFilePath(await ExclusiveFileGate.LockFolderAsync(cancellationToken).ConfigureAwait(false), ExclusiveFileGate.LockKey(fullPath));
 
     /// <summary>Throws when a marker holds a line break.</summary>
     /// <param name="marker">The marker.</param>

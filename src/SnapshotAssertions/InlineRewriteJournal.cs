@@ -69,7 +69,7 @@ internal sealed class InlineRewriteJournal
         if (!IsNew)
             return;
 
-        await DocumentBlockEvaluator.WriteAtomicAsync(BasePath(path), compiledText, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteNewAsync(BasePath(path), compiledText, cancellationToken).ConfigureAwait(false);
         IsNew = false;
     }
 
@@ -80,7 +80,7 @@ internal sealed class InlineRewriteJournal
     internal Task WriteAsync(string path, CancellationToken cancellationToken)
     {
         var text = Header + "\nbase " + BaseChecksum + "\nchecksum " + Checksum + "\n";
-        return DocumentBlockEvaluator.WriteAtomicAsync(path, Encoding.UTF8.GetBytes(text), cancellationToken);
+        return AtomicFile.WriteNewAsync(path, Encoding.UTF8.GetBytes(text), cancellationToken);
     }
 
     /// <summary>Reads the value of a <c>name value</c> line.</summary>

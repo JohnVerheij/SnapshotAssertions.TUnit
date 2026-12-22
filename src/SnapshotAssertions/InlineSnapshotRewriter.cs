@@ -36,8 +36,8 @@ internal static class InlineSnapshotRewriter
     /// <summary>The refusals for a file the PDBs record without a usable checksum.</summary>
     private static readonly Dictionary<RecordedChecksumState, string> UnusableChecksumMessages = new()
     {
-        [RecordedChecksumState.OtherAlgorithm] = "Accept mode cannot rewrite the inline snapshot at {0}: the test assembly's PDB records the source file's checksum with another algorithm than SHA-256 (ChecksumAlgorithm), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs SHA-256, the default.",
-        [RecordedChecksumState.Conflicting] = "Accept mode cannot rewrite the inline snapshot at {0}: two PDBs in the test assembly's folder record different checksums for the source file (such as a stale PDB of an older build), so accept mode cannot tell which text this build compiled. Rebuild (a clean build removes stale files) and run again.",
+        [RecordedChecksumState.OtherAlgorithm] = "Accept mode cannot rewrite the inline snapshot at {0}: the test assembly's PDB records the source file's checksum with an algorithm other than SHA-256 (ChecksumAlgorithm), so accept mode cannot tell whether the file is the text this build compiled. Accept mode needs SHA-256, the default.",
+        [RecordedChecksumState.Conflicting] = "Accept mode cannot rewrite the inline snapshot at {0}: two PDBs in the test assembly's folder record different checksums for the source file (two libraries that compile one linked file from different texts, such as a stale copy of one), so accept mode cannot tell which text this build compiled. Rebuild (a clean build removes stale files) and run again.",
     };
 
     /// <summary>Per call (method name, recorded path, line, calling member and expected expression, compared ordinally):
@@ -205,7 +205,7 @@ internal static class InlineSnapshotRewriter
         var call = located.Call;
         var literal = LiteralFor(document.Text, call, value);
         var bytes = document.ReplaceSpan(call.ArgumentStart, call.ArgumentLength, literal);
-        await DocumentBlockEvaluator.WriteAtomicAsync(document.Path, bytes, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteAsync(document.Path, bytes, cancellationToken).ConfigureAwait(false);
 
         // The source file is written: the journal must follow it, whatever the test's token says now, or the file would
         // be refused for the rest of the run.
@@ -296,15 +296,16 @@ internal static class InlineSnapshotRewriter
     private static (TrustedState? State, string? Message) Untrusted(RecordedChecksum? recorded)
         => (null, recorded is { } unusable ? UnusableChecksumMessages[unusable.State] : NoChecksumMessage);
 
-    /// <summary>Returns the path of a source file's journal: next to its lock file, named after a hash of the exact full
-    /// path, so that paths that differ only in case (different files on a case-sensitive file system) have their own.</summary>
+    /// <summary>Returns the path of a source file's journal: next to its lock file, named after a hash of the file's
+    /// exact key (<see cref="ExclusiveFileGate.LockKey"/>), so that one file reached through two folder paths has one
+    /// journal, and paths that differ only in case (different files on a case-sensitive file system) have their own.</summary>
     /// <param name="lockFolder">The lock folder.</param>
     /// <param name="fullPath">The source file.</param>
     /// <returns>The journal's path.</returns>
-    private static string JournalPath(string lockFolder, string fullPath)
+    internal static string JournalPath(string lockFolder, string fullPath)
         => Path.Combine(
             lockFolder,
-            JournalPrefix + CompiledSourceChecksums.Of(MemoryMarshal.AsBytes(fullPath.AsSpan()))[..32] + ".journal");
+            JournalPrefix + CompiledSourceChecksums.Of(MemoryMarshal.AsBytes(ExclusiveFileGate.LockKey(fullPath).AsSpan()))[..32] + ".journal");
 
     /// <summary>
     /// Finds the call: in the compiled text, the one call of the method on its recorded line, in the calling member, with
@@ -411,23 +412,47 @@ internal static class InlineSnapshotRewriter
     }
 
     /// <summary>Returns whether the method's name is in an interpolated string on the recorded line, also with Unicode
-    /// escapes in it: the line of each occurrence, counting the line breaks before it as the scanner does.</summary>
+    /// escapes in it: the line of each occurrence, counting the line breaks before it as the scanner does, or the line of
+    /// the next opening parenthesis after it, which the compiler records for a call split between its name and the
+    /// parenthesis.</summary>
     /// <param name="text">The interpolated string.</param>
     /// <param name="line">The line it starts on.</param>
     /// <param name="site">The call's site.</param>
     /// <returns><see langword="true"/> when an occurrence is on the recorded line.</returns>
-    private static bool NameOnLine(ReadOnlySpan<char> text, int line, InlineSnapshotSite site)
+    internal static bool NameOnLine(ReadOnlySpan<char> text, int line, InlineSnapshotSite site)
     {
         var occurrenceLine = line;
         for (var i = 0; i < text.Length && occurrenceLine <= site.LineNumber; i++)
         {
-            if (occurrenceLine == site.LineNumber && InlineSnapshotLocator.StartsWithName(text[i..], site.MethodName, out _))
+            if (InlineSnapshotLocator.StartsWithName(text[i..], site.MethodName, out var length)
+                && (occurrenceLine == site.LineNumber || ParenthesisLine(text, i + length, occurrenceLine) == site.LineNumber))
+            {
                 return true;
+            }
+
             if (CSharpSourceScanner.EndsLine(text, i))
                 occurrenceLine++;
         }
 
         return false;
+    }
+
+    /// <summary>Returns the line of the next opening parenthesis in a text.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="start">Where to start looking.</param>
+    /// <param name="line">The line at <paramref name="start"/>.</param>
+    /// <returns>The line of the parenthesis, or -1 when the text has none.</returns>
+    private static int ParenthesisLine(ReadOnlySpan<char> text, int start, int line)
+    {
+        for (var i = start; i < text.Length; i++)
+        {
+            if (text[i] is '(')
+                return line;
+            if (CSharpSourceScanner.EndsLine(text, i))
+                line++;
+        }
+
+        return -1;
     }
 
     /// <summary>Returns the calls of the site's method in a text, in source order.</summary>
@@ -488,17 +513,21 @@ internal static class InlineSnapshotRewriter
         return InlineLiteralWriter.Write(value, LineBreakOf(text, call.NameStart), contentIndent);
     }
 
-    /// <summary>Returns the line break that ends the line of a position: a carriage return and line feed, or the one
-    /// character; a line feed for the last line, which has none.</summary>
+    /// <summary>Returns the line break for the lines of a literal written at a position: the one that ends its line when
+    /// that is a carriage return and line feed, a line feed or a carriage return; else (the last line, or a line that
+    /// ends with U+0085, U+2028 or U+2029, which the comparison does not take as a line break) the file's first such
+    /// break; a line feed for a file without one.</summary>
     /// <param name="text">The source.</param>
     /// <param name="position">The position.</param>
     /// <returns>The line break.</returns>
-    private static string LineBreakOf(string text, int position)
+    internal static string LineBreakOf(string text, int position)
     {
         var lineEnd = position;
         while (lineEnd < text.Length && !CSharpSourceScanner.IsLineTerminator(text[lineEnd]))
             lineEnd++;
-        if (lineEnd >= text.Length)
+        if (lineEnd >= text.Length || text[lineEnd] is not ('\r' or '\n'))
+            lineEnd = text.AsSpan().IndexOfAny('\r', '\n');
+        if (lineEnd < 0)
             return "\n";
         return text.AsSpan(lineEnd).StartsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : text[lineEnd].ToString();
     }

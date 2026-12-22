@@ -2,8 +2,8 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// Where an inline snapshot is and what it holds, as the compiler's caller attributes record it: the method whose
-/// argument the literal is, the source file, the line of the method name, the calling member, and the expected value
-/// with its source text.
+/// argument the literal is, the source file, the line of the call's opening parenthesis, the calling member, and the
+/// expected value with its source text.
 /// </summary>
 public sealed record InlineSnapshotSite
 {
@@ -14,7 +14,8 @@ public sealed record InlineSnapshotSite
     /// <summary>The source file, as <c>[CallerFilePath]</c> gives it.</summary>
     public required string FilePath { get; init; }
 
-    /// <summary>The 1-based line of the method name, as <c>[CallerLineNumber]</c> gives it.</summary>
+    /// <summary>The 1-based line of the call's opening parenthesis, as <c>[CallerLineNumber]</c> gives it: the method
+    /// name's line, unless the call is split between the name and the parenthesis.</summary>
     public required int LineNumber { get; init; }
 
     /// <summary>The calling member, as <c>[CallerMemberName]</c> gives it, or <see langword="null"/>; used to tell apart

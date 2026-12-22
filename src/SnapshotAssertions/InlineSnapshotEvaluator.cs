@@ -40,8 +40,11 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="InvalidOperationException">Accept mode cannot rewrite the call.</exception>
     /// <exception cref="System.IO.InvalidDataException">In accept mode, the source file is not valid text in its
     /// encoding.</exception>
-    /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the source file was refused.</exception>
+    /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link; in
+    /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), or the lock
+    /// folder fails its checks.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the source file, the lock file or the lock folder was
+    /// refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static Task<InlineSnapshotResult> EvaluateAsync(
         string actualContent, InlineSnapshotSite site, SnapshotOptions options, CancellationToken cancellationToken = default)
@@ -66,8 +69,11 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="InvalidOperationException">Accept mode cannot rewrite the call.</exception>
     /// <exception cref="System.IO.InvalidDataException">In accept mode, the source file is not valid text in its
     /// encoding.</exception>
-    /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the source file was refused.</exception>
+    /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link; in
+    /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), or the lock
+    /// folder fails its checks.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the source file, the lock file or the lock folder was
+    /// refused.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async Task<InlineSnapshotResult> EvaluateAsync(
         string actualContent, InlineSnapshotSite site, SnapshotOptions options, bool acceptMode, CancellationToken cancellationToken = default)

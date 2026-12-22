@@ -278,6 +278,44 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(x).M(\"Order(id=42)\");"));
     }
 
+    /// <summary>The compiler records the line of a call's opening parenthesis: a call split between its name and the
+    /// parenthesis is found on the parenthesis's line, and another call on that line is told apart from it.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_CallSplitBeforeItsParenthesis(CancellationToken ct)
+    {
+        var split = await SourceAsync(Method_("Assert.That(x).M\n            ();"), ct);
+        var two = await SourceAsync(Method_("Assert.That(x).M\n            (); Assert.That(y).M();"), ct);
+
+        var result = await AcceptAsync("v", split, 6, null, ct);
+        var exception = await Assert.That(async () => await AcceptAsync("v", two, 6, null, ct)).Throws<InvalidOperationException>();
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+        await Assert.That(await File.ReadAllTextAsync(split, ct)).IsEqualTo(Method_("Assert.That(x).M\n            (\"v\");"));
+        await Assert.That(exception!.Message).Contains("2 calls on that line hold the same expected value");
+    }
+
+    /// <summary>The lines of a multi-line literal get the line break that ends the call's line when it is a carriage
+    /// return and line feed, a line feed or a carriage return; on the last line, or a line that ends with another line
+    /// terminator, the file's first such break; a line feed in a file without one.</summary>
+    /// <param name="text">The source.</param>
+    /// <param name="position">The call's position.</param>
+    /// <param name="expected">The line break.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("a\r\nb", 0, "\r\n")]
+    [Arguments("a\nb", 0, "\n")]
+    [Arguments("a\rb", 0, "\r")]
+    [Arguments("x\r\nlast", 3, "\r\n")]
+    [Arguments("x\u2028y\r\nz", 0, "\r\n")]
+    [Arguments("x\u0085y", 0, "\n")]
+    [Arguments("only", 0, "\n")]
+    public async Task LineBreakOf_OnlyCarriageReturnOrLineFeed(string text, int position, string expected, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await Assert.That(InlineSnapshotRewriter.LineBreakOf(text, position)).IsEqualTo(expected);
+    }
+
     /// <summary>A multi-line value becomes a raw literal indented one step past the call's line, with an empty last line
     /// for the final line break.</summary>
     /// <param name="ct">The test's token.</param>
@@ -803,6 +841,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     [Arguments("var s = $\"{Check(\u2028            Assert.That(x).M(\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
     [Arguments("var s = $\"{Check(Assert.That(x).\\u004D(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
     [Arguments("var s = $\"{Check(Assert.That(x).M\u200B(\"a\"))}\"; Assert.That(y).M(\"a\");", 5)]
+    [Arguments("var s = $\"{Check(Assert.That(x).M\n            (\"a\"))}\"; Assert.That(y).M(\"a\");", 6)]
     public async Task Accept_CallInAnInterpolationHole_Refused(string statements, int line, CancellationToken ct)
     {
         var path = await SourceAsync(Method_(statements), ct);
@@ -840,6 +879,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     [Test]
     [Arguments("#line 5", true)]
     [Arguments("  #  line (1, 1) - (1, 30) \"Other.cs\"", true)]
+    [Arguments("#line\u00A05", true)]
     [Arguments("#line default", false)]
     [Arguments("#line hidden", false)]
     public async Task Accept_LineDirective(string directive, bool refused, CancellationToken ct)
@@ -937,92 +977,156 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, ct)).Contains("Assert.That(y).M(\"r\");");
     }
 
-    /// <summary>The checksums of this test assembly's own PDB include this file under the path the compiler recorded
-    /// (mapped to <c>/_/</c> in a CI build), with the SHA-256 of its bytes on disk.</summary>
+    /// <summary>The checksums of the loaded assemblies include this file, from this test assembly's own PDB, under the path
+    /// the compiler recorded (mapped to <c>/_/</c> in a CI build), with the SHA-256 of its bytes on disk.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task CompiledSourceChecksums_ReadTheTestAssemblyPdb(CancellationToken ct)
+    public async Task CompiledSourceChecksums_ReadTheLoadedAssemblies(CancellationToken ct)
     {
         var thisFile = ThisFile();
         var onDisk = SourcePathResolver.Resolve(thisFile, AppContext.BaseDirectory)!;
-        var checksums = await CompiledSourceChecksums.LoadAsync(AppContext.BaseDirectory);
+        var loaded = CompiledSourceChecksums.LoadedAssemblies(AppDomain.CurrentDomain.GetAssemblies(), AppContext.BaseDirectory);
+        var checksums = await CompiledSourceChecksums.LoadAsync(testAssembly: null, loaded);
 
         await Assert.That(checksums[thisFile]).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(onDisk, ct))));
         await Assert.That(await CompiledSourceChecksums.FindAsync(thisFile, ct)).IsEqualTo(checksums[thisFile]);
         await Assert.That(await CompiledSourceChecksums.FindAsync("/no/such/File.cs", ct)).IsNull();
+        await Assert.That(loaded.Select(file => Path.GetFileName(file.Path))).Contains("SnapshotAssertions.Tests.dll");
     }
 
-    /// <summary>The running test assembly vouches for the files it compiled: read with it, the checksums hold this file
-    /// from its own PDB.</summary>
+    /// <summary>The running test assembly vouches for the files it compiled, alone; it is found by its name in the test
+    /// binary's folder, with the module version ID of the loaded assembly, and an assembly loaded from elsewhere has no
+    /// file there.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task CompiledSourceChecksums_TestAssemblyVouches(CancellationToken ct)
     {
         var thisFile = ThisFile();
         var onDisk = SourcePathResolver.Resolve(thisFile, AppContext.BaseDirectory)!;
+        var testAssembly = typeof(InlineSnapshotEvaluatorTests).Assembly;
+        var file = CompiledSourceChecksums.FileOf(testAssembly, AppContext.BaseDirectory);
 
-        var checksums = await CompiledSourceChecksums.LoadAsync(AppContext.BaseDirectory, typeof(InlineSnapshotEvaluatorTests).Assembly.Location);
+        var checksums = await CompiledSourceChecksums.LoadAsync(file, []);
 
+        await Assert.That(file).IsEqualTo(new CompiledSourceChecksums.AssemblyFile(Path.Combine(AppContext.BaseDirectory, "SnapshotAssertions.Tests.dll"), testAssembly.ManifestModule.ModuleVersionId));
         await Assert.That(checksums[thisFile]).IsEqualTo(new RecordedChecksum(RecordedChecksumState.Sha256, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(onDisk, ct))));
+        await Assert.That(CompiledSourceChecksums.FileOf(typeof(object).Assembly, AppContext.BaseDirectory)).IsNull();
     }
 
-    /// <summary>A test assembly with a PDB file vouches for the files of that PDB; the running test assembly is the entry
-    /// assembly, by its name in the test binary's folder, and a process without one has none.</summary>
+    /// <summary>An assembly is read with the PDB file next to it that its build wrote, and with the PDB embedded in it;
+    /// a copy of the loaded assembly with another module version ID is not the loaded one and records nothing.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task CompiledSourceChecksums_TestAssemblyWithAPdbFile(CancellationToken ct)
+    public async Task CompiledSourceChecksums_PdbFileOrEmbedded(CancellationToken ct)
     {
         var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
-        var library = typeof(InlineSnapshotEvaluator).Assembly.Location;
-        File.Copy(library, Path.Combine(folder, "Own.dll"));
-        File.Copy(Path.ChangeExtension(library, ".pdb"), Path.Combine(folder, "Own.pdb"));
+        var library = CopyAssembly(typeof(InlineSnapshotEvaluator).Assembly, folder, withPdbFile: true);
+        var tests = CopyAssembly(typeof(InlineSnapshotEvaluatorTests).Assembly, folder, withPdbFile: false);
 
-        var checksums = await CompiledSourceChecksums.LoadAsync(folder, Path.Combine(folder, "Own.dll"));
+        var fromFile = await CompiledSourceChecksums.LoadAsync(testAssembly: null, [library]);
+        var fromEmbedded = await CompiledSourceChecksums.LoadAsync(testAssembly: null, [tests]);
+        var otherBuild = await CompiledSourceChecksums.LoadAsync(testAssembly: null, [library with { ModuleVersionId = Guid.NewGuid() }]);
 
-        await Assert.That(checksums.Keys.Any(path => path.EndsWith("InlineSnapshotEvaluator.cs", StringComparison.Ordinal))).IsTrue();
-        await Assert.That(CompiledSourceChecksums.TestAssemblyFile(typeof(InlineSnapshotEvaluatorTests).Assembly))
-            .IsEqualTo(Path.Combine(AppContext.BaseDirectory, "SnapshotAssertions.Tests.dll"));
-        await Assert.That(CompiledSourceChecksums.TestAssemblyFile(null)).IsNull();
+        await Assert.That(fromFile.Keys.Any(path => path.EndsWith("InlineSnapshotEvaluator.cs", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(fromEmbedded).ContainsKey(ThisFile());
+        await Assert.That(otherBuild).IsEmpty();
     }
 
-    /// <summary>A test assembly without a readable portable PDB vouches for nothing, so another PDB in its folder that
-    /// records the same file does not stand in for it; without a test assembly the folder alone is read.</summary>
+    /// <summary>A PDB file next to an assembly that belongs to another build (another PDB ID), or cannot be read, does not
+    /// speak for the assembly: the embedded PDB does, and without one nothing does.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_PdbOfAnotherBuild_PassedOver(CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
+        var library = CopyAssembly(typeof(InlineSnapshotEvaluator).Assembly, folder, withPdbFile: false);
+        var libraryPdb = Path.ChangeExtension(typeof(InlineSnapshotEvaluator).Assembly.Location, ".pdb");
+        var stalePdb = await WithAnotherIdAsync(libraryPdb, ct);
+        await File.WriteAllBytesAsync(Path.ChangeExtension(library.Path, ".pdb"), stalePdb, ct);
+        var embeddedFolder = Directory.CreateDirectory(Path.Combine(folder, "embedded")).FullName;
+        var tests = CopyAssembly(typeof(InlineSnapshotEvaluatorTests).Assembly, embeddedFolder, withPdbFile: false);
+        var damagedFolder = Directory.CreateDirectory(Path.Combine(folder, "damaged")).FullName;
+        var damaged = CopyAssembly(typeof(InlineSnapshotEvaluatorTests).Assembly, damagedFolder, withPdbFile: false);
+
+        await File.WriteAllBytesAsync(Path.ChangeExtension(tests.Path, ".pdb"), stalePdb, ct);
+        await File.WriteAllTextAsync(Path.ChangeExtension(damaged.Path, ".pdb"), "not a portable PDB", ct);
+
+        await Assert.That(await CompiledSourceChecksums.LoadAsync(testAssembly: null, [library])).IsEmpty();
+        var stale = await CompiledSourceChecksums.LoadAsync(testAssembly: null, [tests]);
+        await Assert.That(stale).ContainsKey(ThisFile());
+        await Assert.That(stale.Keys.Any(path => path.EndsWith("InlineSnapshotEvaluator.cs", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(await CompiledSourceChecksums.LoadAsync(testAssembly: null, [damaged])).ContainsKey(ThisFile());
+    }
+
+    /// <summary>A test assembly without a readable portable PDB vouches for nothing, so another assembly that records the
+    /// same file does not stand in for it; without a test assembly the other assemblies are read.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task CompiledSourceChecksums_TestAssemblyWithoutPdb_VouchesForNothing(CancellationToken ct)
     {
         var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
-        var testAssembly = Path.Combine(folder, "NoPdb.dll");
-        File.Copy(typeof(InlineSnapshotEvaluator).Assembly.Location, testAssembly);
-        // A neighbor that records this file: this assembly's PDB, a file or embedded, as the build wrote it.
-        var neighbor = typeof(InlineSnapshotEvaluatorTests).Assembly.Location;
-        var neighborPdb = Path.ChangeExtension(neighbor, ".pdb");
-        if (File.Exists(neighborPdb))
-            File.Copy(neighborPdb, Path.Combine(folder, "Neighbor.pdb"));
-        else
-            File.Copy(neighbor, Path.Combine(folder, "Neighbor.dll"));
+        var testAssembly = CopyAssembly(typeof(InlineSnapshotEvaluator).Assembly, folder, withPdbFile: false);
+        var neighbor = CopyAssembly(typeof(InlineSnapshotEvaluatorTests).Assembly, folder, withPdbFile: false);
 
-        var vouched = await CompiledSourceChecksums.LoadAsync(folder, testAssembly);
-        var folderOnly = await CompiledSourceChecksums.LoadAsync(folder, testAssembly: null);
+        var vouched = await CompiledSourceChecksums.LoadAsync(testAssembly, [neighbor]);
+        var othersOnly = await CompiledSourceChecksums.LoadAsync(testAssembly: null, [testAssembly, neighbor]);
 
         await Assert.That(vouched).IsEmpty();
-        await Assert.That(folderOnly).ContainsKey(ThisFile());
+        await Assert.That(othersOnly).ContainsKey(ThisFile());
     }
 
-    /// <summary>Files that are not portable PDBs or assemblies are skipped; an assembly without a PDB file is read for an
-    /// embedded one.</summary>
+    /// <summary>A file that is not an assembly records nothing, and neither does an assembly without a PDB.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task CompiledSourceChecksums_SkipOtherFiles(CancellationToken ct)
     {
         var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
-        await File.WriteAllTextAsync(Path.Combine(folder, "Windows.pdb"), "not a portable PDB", ct);
-        await File.WriteAllTextAsync(Path.Combine(folder, "Broken.dll"), "not an assembly", ct);
-        File.Copy(typeof(InlineSnapshotEvaluator).Assembly.Location, Path.Combine(folder, "NoPdb.dll"));
+        var broken = Path.Combine(folder, "Broken.dll");
+        await File.WriteAllTextAsync(broken, "not an assembly", ct);
+        var noPdb = CopyAssembly(typeof(InlineSnapshotEvaluator).Assembly, folder, withPdbFile: false);
 
-        var checksums = await CompiledSourceChecksums.LoadAsync(folder);
+        var checksums = await CompiledSourceChecksums.LoadAsync(testAssembly: null, [new CompiledSourceChecksums.AssemblyFile(broken, Guid.Empty), noPdb]);
 
         await Assert.That(checksums).IsEmpty();
+    }
+
+    /// <summary>A PDB is opened only in its assembly's folder: a path outside it (the path its build recorded) and a file
+    /// that cannot be opened give none, so that the embedded PDB is read instead; an assembly without a file (generated, or
+    /// without a name) has none.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_OnlyTheFolderOfTheAssembly(CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(await SourceAsync("x", ct))!;
+        var pdb = Path.Combine(folder, "Own.pdb");
+        await File.WriteAllTextAsync(pdb, "pdb", ct);
+
+        using (var opened = CompiledSourceChecksums.OpenInFolder(pdb, folder))
+            await Assert.That(opened).IsNotNull();
+        using (var outside = CompiledSourceChecksums.OpenInFolder(pdb, Path.GetDirectoryName(folder)))
+            await Assert.That(outside).IsNull();
+        using (var absent = CompiledSourceChecksums.OpenInFolder(Path.Combine(folder, "Absent.pdb"), folder))
+            await Assert.That(absent).IsNull();
+        await Assert.That(CompiledSourceChecksums.FileOf(new StandInAssembly(isDynamic: true, "Generated"), folder)).IsNull();
+        await Assert.That(CompiledSourceChecksums.FileOf(new StandInAssembly(isDynamic: false, null), folder)).IsNull();
+        await Assert.That(CompiledSourceChecksums.LoadedAssemblies([new StandInAssembly(isDynamic: true, "Generated")], folder)).IsEmpty();
+    }
+
+    /// <summary>The checksums are read again when an assembly was loaded since: those read cover only the assemblies they
+    /// were read from.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CompiledSourceChecksums_ReadAgainForANewAssembly(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var first = new CompiledSourceChecksums.AssemblyFile("a.dll", Guid.NewGuid());
+        var second = new CompiledSourceChecksums.AssemblyFile("b.dll", Guid.NewGuid());
+        var loaded = new CompiledSourceChecksums.Loaded(new System.Collections.Generic.Dictionary<string, RecordedChecksum>(StringComparer.Ordinal), [first], LoadedCount: 1);
+
+        await Assert.That(loaded.Covers([first])).IsTrue();
+        await Assert.That(loaded.Covers([])).IsTrue();
+        await Assert.That(loaded.Covers([first, second])).IsFalse();
+        await Assert.That(loaded.Covers([first with { ModuleVersionId = Guid.NewGuid() }])).IsFalse();
     }
 
     /// <summary>Only a SHA-256 checksum counts, and a file that fails to read in any way but a cancellation is skipped.</summary>
@@ -1044,7 +1148,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     /// <summary>A document two PDBs record with different checksums is conflicting.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task CompiledSourceChecksums_DifferentChecksumsMakeNone(CancellationToken ct)
+    public async Task CompiledSourceChecksums_DifferentChecksums_Conflict(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var checksums = new System.Collections.Generic.Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
@@ -1142,7 +1246,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         var other = await Assert.That(async () => await AcceptAsync("a", sha1, 5, null, ct)).Throws<InvalidOperationException>();
         var two = await Assert.That(async () => await AcceptAsync("a", conflicting, 5, null, ct)).Throws<InvalidOperationException>();
 
-        await Assert.That(other!.Message).Contains("with another algorithm than SHA-256");
+        await Assert.That(other!.Message).Contains("with an algorithm other than SHA-256");
         await Assert.That(two!.Message).Contains("two PDBs in the test assembly's folder record different checksums");
     }
 
@@ -1407,6 +1511,48 @@ internal sealed class InlineSnapshotEvaluatorTests
         return InlineSnapshotEvaluator.EvaluateAsync(actual, site, options ?? SnapshotOptions.Default, acceptMode: true, ct);
     }
 
+    /// <summary>Copies a loaded assembly into a folder under its own name, with its PDB file when asked.</summary>
+    /// <param name="assembly">The assembly.</param>
+    /// <param name="folder">The folder.</param>
+    /// <param name="withPdbFile">Whether its PDB file is copied too.</param>
+    /// <returns>The copy, with the module version ID of the loaded assembly.</returns>
+    private static CompiledSourceChecksums.AssemblyFile CopyAssembly(System.Reflection.Assembly assembly, string folder, bool withPdbFile)
+    {
+        var copy = Path.Combine(folder, Path.GetFileName(assembly.Location));
+        File.Copy(assembly.Location, copy);
+        if (withPdbFile)
+            File.Copy(Path.ChangeExtension(assembly.Location, ".pdb"), Path.ChangeExtension(copy, ".pdb"));
+        return new CompiledSourceChecksums.AssemblyFile(copy, assembly.ManifestModule.ModuleVersionId);
+    }
+
+    /// <summary>An assembly that is generated or has no name, which <see cref="CompiledSourceChecksums.FileOf"/> passes
+    /// over.</summary>
+    /// <param name="isDynamic">Whether it is generated.</param>
+    /// <param name="name">Its name, or <see langword="null"/>.</param>
+    private sealed class StandInAssembly(bool isDynamic, string? name) : System.Reflection.Assembly
+    {
+        /// <inheritdoc/>
+        public override bool IsDynamic => isDynamic;
+
+        /// <inheritdoc/>
+        public override System.Reflection.AssemblyName GetName() => new() { Name = name };
+    }
+
+    /// <summary>Returns a portable PDB as another build would have written it: the same, with another PDB ID.</summary>
+    /// <param name="pdb">The PDB file.</param>
+    /// <param name="ct">The test's token.</param>
+    /// <returns>The PDB's bytes, with the first byte of its ID changed.</returns>
+    private static async Task<byte[]> WithAnotherIdAsync(string pdb, CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(pdb, ct);
+        byte[] id;
+        using (var provider = System.Reflection.Metadata.MetadataReaderProvider.FromPortablePdbImage(System.Collections.Immutable.ImmutableArray.Create(bytes)))
+            id = [.. provider.GetMetadataReader().DebugMetadataHeader!.Id];
+        var at = bytes.AsSpan().IndexOf(id);
+        bytes[at] ^= 0xFF;
+        return bytes;
+    }
+
     /// <summary>Returns the path of this source file, as the compiler recorded it.</summary>
     /// <param name="path">Filled by the compiler.</param>
     /// <returns>The path.</returns>
@@ -1419,8 +1565,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     private static async Task<string> JournalBaseAsync(string path, CancellationToken ct)
     {
         var lockFolder = await ExclusiveFileGate.LockFolderAsync(ct);
-        var name = "source-" + CompiledSourceChecksums.Of(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Path.GetFullPath(path).AsSpan()))[..32] + ".journal";
-        return InlineRewriteJournal.BasePath(Path.Combine(lockFolder, name));
+        return InlineRewriteJournal.BasePath(InlineSnapshotRewriter.JournalPath(lockFolder, Path.GetFullPath(path)));
     }
 
     /// <summary>Returns another spelling of a source file's path, as a second test process would record a call: a

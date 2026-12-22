@@ -20,7 +20,7 @@ public sealed class InlineSnapshotResult
     /// <summary>Initializes a result.</summary>
     /// <param name="outcome">The classification.</param>
     /// <param name="filePath">The source file, as recorded.</param>
-    /// <param name="lineNumber">The line of the call's method name.</param>
+    /// <param name="lineNumber">The line of the call's opening parenthesis.</param>
     /// <param name="actual">The value, for a call without an expected value.</param>
     /// <param name="diff">The diff, for a mismatch.</param>
     private InlineSnapshotResult(SnapshotMatchOutcome outcome, string filePath, int lineNumber, string? actual, string? diff)
@@ -40,7 +40,8 @@ public sealed class InlineSnapshotResult
     /// <summary>The source file, as the compiler recorded it.</summary>
     public string FilePath { get; }
 
-    /// <summary>The 1-based line of the call's method name, as the compiler recorded it.</summary>
+    /// <summary>The 1-based line of the call's opening parenthesis (the method name's line unless the call is split
+    /// there), as the compiler recorded it.</summary>
     public int LineNumber { get; }
 
     /// <summary>Whether the comparison passes: <see cref="SnapshotMatchOutcome.Matched"/> and

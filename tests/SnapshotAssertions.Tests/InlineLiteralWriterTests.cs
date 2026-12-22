@@ -47,6 +47,9 @@ internal sealed class InlineLiteralWriterTests
     [Arguments("a\U000E0001b", "\"a\\U000E0001b\"")]
     [Arguments("\U000E0041\n", "\"\\U000E0041\\n\"")]
     [Arguments("é ü", "\"é ü\"")]
+    [Arguments("1\u202F234", "\"1\\u202F234\"")]
+    [Arguments("a\u00A0b", "\"a\\u00A0b\"")]
+    [Arguments("a\u3000b\nc", "\"a\\u3000b\\nc\"")]
     public async Task Write_ChoosesTheForm(string value, string literal, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

@@ -895,31 +895,40 @@ How the comparison works:
   is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it. A call reached
   with two different values in one process is refused even when one of them matches.
 
-How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the method name
-(`[CallerLineNumber]`), the calling member (`[CallerMemberName]`) and the source text of the argument
-(`[CallerArgumentExpression]`). Accept mode looks for a call to `MatchesInlineSnapshot` on that line, in the calling
+How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the call's
+opening parenthesis, which is the line of the method name unless the call is split there (`[CallerLineNumber]`), the
+calling member (`[CallerMemberName]`) and the source text of the argument (`[CallerArgumentExpression]`). Accept mode
+looks for a call to `MatchesInlineSnapshot` whose parenthesis is on that line, in the calling
 member, and tells two calls on one line apart by their argument text. That line and that text belong to the text the
 build compiled, so accept mode first checks that the file is that text: the compiler records a SHA-256 checksum of every
 source file in the test assembly's PDB, and accept mode compares the file's bytes with it. It finds the call there,
 counts its place among the calls of `MatchesInlineSnapshot` in the compiled text, and takes the call at that place in
 the file as it is now: a rewrite changes an argument, never the number or the order of the calls. Rewrites by every
 test process of the same build are recorded in a journal next to the source file's lock file (the checksum of the
-compiled text and the checksum of the file after the last rewrite), with a copy of the compiled text. A source file that is neither the compiled text nor that text as accept mode rewrote it (edited
-after the build, or a build of an older text) is refused rather than searched: rebuild and run again. It re-reads the
-file for each rewrite.
-The rest of the file keeps every byte, its encoding and its byte
-order mark (a source file is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark), and the
-write goes through a temporary file in the same folder that then replaces the source file.
+compiled text and the checksum of the file after the last rewrite), with a copy of the compiled text. A source file
+that is neither the compiled text nor that text as accept mode rewrote it (edited after the build, or a build of an
+older text) is refused rather than searched: rebuild and run again. Accept mode re-reads the file for each rewrite.
+The rest of the file keeps every byte, its encoding and its byte order mark (a source file is read as UTF-8, or as
+UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes through a temporary file in the same
+folder that then replaces the source file. The file keeps who can read it, and the temporary file is never more open
+than the file it replaces: on Linux and macOS it is created for its user only and gets the source file's mode before
+it replaces the file; on Windows it gets the source file's access rules before anything is written to it. When the new
+file gets a group other than the source file's (Linux, macOS), the group and other users keep only what both had. On
+Linux and macOS only the mode is kept: an access list of the source file is not copied, and the new file gets the
+entries its folder passes on (a default access list on Linux, inherited entries on macOS), as any new file there does.
 
 A test project with two target frameworks runs each test in two processes at once. Accepting evaluations of one source
 file run one at a time, within a test process and across test processes, through a lock file in the user's lock folder.
 It is the lock file of [document blocks](#generated-blocks-in-documents) too, so a document block and an inline snapshot
 in one file wait for each other: an evaluation waits up to about 30 seconds while another process holds it, then throws
-an `IOException`, and it observes the test's cancellation token. The lock folder holds the copies of compiled source
-files too. On Linux and macOS it is `SnapshotAssertions` in the user's cache folder (`$XDG_CACHE_HOME`, else
-`~/.cache`); on Windows, and when no cache folder passes the checks below, it is `SnapshotAssertions-<user>` in the
-temporary folder. On Linux and macOS the lock folder is checked before each use, so that no other user can read the
-copies or put a folder of their own in its place:
+an `IOException`, and it observes the test's cancellation token. The lock is named after the file's path with its
+folder as the system resolves it (through links and junctions; on Windows also short names and substituted drives), so
+one file reached through two folder paths has one lock; two hard links to one file, or one file under two mount
+points, do not, so give the writers one path. The lock folder holds the copies of compiled source files too. On Linux
+and macOS it is `SnapshotAssertions` in the user's cache folder (`$XDG_CACHE_HOME`, else `~/.cache`); on Windows it is
+`SnapshotAssertions` in the user's local application data folder (`%LOCALAPPDATA%`); when none of these passes the
+checks below, it is `SnapshotAssertions-<user>` in the temporary folder. The lock folder is checked before each
+use, so that no other user can read the copies or put a folder of their own in its place. On Linux and macOS:
 
 - each folder on its path, with links followed as the system follows them, must belong to the user running the tests
   or the root user, and let no one else write in it unless it has the sticky bit (as `/tmp` has); this is checked
@@ -929,15 +938,33 @@ copies or put a folder of their own in its place:
 - on macOS, where a file's mode does not show its access list, no access list of the lock folder or a folder on its
   path may allow access (an allow entry; one that only denies, as a home folder has, is fine), or be unreadable; the
   folders on its path are checked before anything is created;
-- one that others can read is made private, and refused when its mode cannot be changed (as on a file system
-  without Unix file modes).
+- one that others can read, write or enter is made private, and refused when its mode cannot be changed (as on a
+  file system without Unix file modes).
 
-When the lock folder is first needed, a cache folder that fails a check is passed over for the next folder. A lock
-folder that fails a check later, or a lock folder in the temporary folder, is refused with an `IOException` (an
-`UnauthorizedAccessException` when it cannot be written). In a user namespace that does not map the root user, as in
+On Windows, where access rules rather than a mode say who can reach a folder:
+
+- it is created with access rules for its user only, which the files in it inherit, and with that user as its owner
+  (also when an elevated process creates it);
+- it must be a folder, not a junction or a symbolic link, that belongs to the user running the tests and that the
+  test process can write in;
+- one whose rules let anyone else in (also a rule that only the files in it inherit) is made private, with the files in
+  it (a file with rules of its own gets only the folder's), and refused when its rules cannot be changed; the files
+  accept mode writes there take the folder's rules;
+- the folders on its path are not checked: `%LOCALAPPDATA%` is in the user's profile, which other users cannot reach,
+  and so is the temporary folder unless `TMP` points elsewhere.
+
+When the lock folder is first needed, a cache folder (Linux, macOS) or local application data folder (Windows) that
+fails a check is passed over for the next one, and the last for the one in the temporary folder. That one is not passed
+over: when it fails a check, it is refused with an `IOException` (an `UnauthorizedAccessException` when it cannot be
+written), as is any lock folder that fails a check later. In a user namespace that does not map the root user, as in
 some rootless containers and sandboxes, the root user's folders show as another user's, so a lock folder under one is
-refused: point `XDG_CACHE_HOME` (or `TMPDIR`) to a folder whose path the namespace maps. A call that the other process
-already rewrote with the same value is up to date: the assertion passes without a write.
+refused. When such a folder is below `/`, point `XDG_CACHE_HOME` (or `TMPDIR`) to a folder whose path the namespace
+maps. When `/` itself shows as another user's, every path passes through it, so no folder passes: the namespace has to
+map the owner of `/` (the root user). A process of an earlier version takes its locks in the temporary folder, so it
+does not wait for one of this version: stop the accepting runs of the old version before those of the new one. A call
+that the other process already rewrote with the same value is up to date: the assertion passes without a write. The
+lock files, journals and copies stay in the lock folder for the next run; delete the folder when no test runs to clean
+it up.
 
 A build that maps source paths (`ContinuousIntegrationBuild=true`, or a `PathMap`) records them as, for example,
 `/_/tests/App.Tests/OrderTests.cs`. Accept mode looks for the rest of such a path under the folders above the test
@@ -950,7 +977,7 @@ binary, nearest first, which finds it with the default `bin/` layout and with `U
 | One line without `"` or `\` | A regular literal: `"Order(id=42)"`, and `""` for the empty string. |
 | One line with `"` or `\` that neither starts nor ends with `"` | A single-line raw literal: `"""a "b" \c"""`. |
 | Several lines, or one line that starts or ends with `"` | A multi-line raw literal, as below. |
-| A value with a line that ends with white space (a white-space-only line too), a control character other than a tab, U+2028 or U+2029, a format character (such as a byte order mark or a zero-width or bidirectional control), a lone surrogate, or only line breaks | One regular literal with escapes, whatever the rows above say: `"a  \nb"`, `"x\u200By"`. It uses `\\`, `\"`, `\0`, `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v`, and `\uXXXX` for the other characters. |
+| A value with a line that ends with white space (a white-space-only line too), a control character other than a tab, U+2028 or U+2029, a format character (such as a byte order mark or a zero-width or bidirectional control), a space other than U+0020 (such as a no-break or narrow no-break space, which looks like a space), a lone surrogate, or only line breaks | One regular literal with escapes, whatever the rows above say: `"a  \nb"`, `"x\u200By"`. It uses `\\`, `\"`, `\0`, `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v`, `\uXXXX` for the other characters, and `\UXXXXXXXX` for a format character outside the Basic Multilingual Plane (such as a tag character). |
 
 The last row protects the value: editors remove trailing white space inside a raw literal, C# reads U+2028 and U+2029
 there as line breaks, and an invisible character would hide part of the value from the reviewer.
@@ -978,6 +1005,8 @@ the file and what to do, when:
   portable PDB, SHA-1, or two PDBs that disagree) accept mode cannot tell, and refuses too, naming the reason.
 - **The call is in a form accept mode cannot read,** such as the method called as a static method
   (`MatchesInlineSnapshotExtensions.MatchesInlineSnapshot(source, "...")`): write the expected value by hand.
+- **The file does not read as C# throughout:** accept mode reads every line, also the text of an `#if` branch that
+  this build leaves out, so an unclosed quote there is refused too, naming the line.
 - **The call holds another value:** another test process of this build, such as the run of another target framework,
   or an earlier accepting run without a rebuild, wrote a different value into it. Content that differs per target
   framework or per `[Arguments]` row cannot be one inline snapshot: give each value its own call, or use
@@ -998,22 +1027,23 @@ the file and what to do, when:
 These are errors in the test, not failed comparisons, so they propagate as their own exception when the assertion is
 awaited, as file problems do. A source file that is a symbolic link throws an `IOException` (a rewrite would turn the
 link into a file), one that is not valid text in its encoding an `InvalidDataException`, and one that cannot be
-replaced, such as a read-only file, an `IOException` or an `UnauthorizedAccessException`. Without accept mode none of
+replaced, such as a read-only file on Windows, an `IOException` or an `UnauthorizedAccessException`. Without accept mode none of
 these checks runs: a call reached with two different values simply fails for the value that differs.
 
 ### Inline snapshot limitations
 
 - **C# only.** Accept mode rewrites `.cs` files. Raw literals need C# 11 or later; .NET 10 projects default to C# 14.
-- **A portable PDB with SHA-256 checksums.** Accept mode reads the compiled checksum of the source file from the PDBs in
-  the test assembly's folder, as files or embedded in its assemblies: `DebugType` `portable` (the default) or
-  `embedded`, and the default `ChecksumAlgorithm` (SHA-256). The test assembly's own PDB speaks for the files it
-  compiled, and no other PDB stands in for it; the PDBs of the libraries in its folder speak for theirs (an inline
-  snapshot in a shared helper library), when the test assembly has a portable PDB of its own. The test assembly is the process's entry assembly, as Microsoft.Testing.Platform
-  runs a test project as its own application; under a host whose entry assembly is another program (VSTest's
+- **A portable PDB with SHA-256 checksums.** Accept mode reads the compiled checksum of the source file from the PDBs of
+  the assemblies loaded from the test assembly's folder: for each, the PDB file next to it whose ID the assembly
+  records (a PDB file of another build is passed over), else the PDB embedded in it. That needs `DebugType` `portable`
+  (the default) or `embedded`, and the default `ChecksumAlgorithm` (SHA-256). The test assembly's own PDB speaks for
+  the files it compiled, and no other PDB stands in for it; the PDBs of the libraries it loaded speak for theirs (an
+  inline snapshot in a shared helper library), when the test assembly has a portable PDB of its own. The test assembly
+  is the process's entry assembly, as Microsoft.Testing.Platform runs a test project as its own application; under a host whose entry assembly is another program (VSTest's
   `testhost`), accept mode can find no PDB of it and refuse. Without one (`DebugType` `none`, a Windows PDB, SHA-1, or
   a native or single-file test host without a portable PDB) it refuses to rewrite, naming the reason; matching values
-  still pass. Two library PDBs that record different checksums for a file (a stale PDB of an older build) are refused
-  too; for a file of the test assembly, its own PDB decides.
+  still pass. Two library PDBs that record different checksums for a file (two libraries that compile one linked file
+  from different texts) are refused too; for a file of the test assembly, its own PDB decides.
 - **No helper methods.** A method of your own that takes the expected text and passes it to `MatchesInlineSnapshot`
   compares, but accept mode cannot rewrite it: the argument at the call is a parameter, not a literal.
 - **One value per call.** A row, loop iteration or target framework with a value of its own needs a call or a baseline
@@ -1022,6 +1052,9 @@ these checks runs: a call reached with two different values simply fails for the
   accept mode then fails for the first. A matching value leaves no record: a record could not tell the other target
   framework of this run from a later run, and would refuse the next accepting run after a change of the code under
   test.
+- **A document block in the same file.** A document block and an inline snapshot in one C# file wait for each other,
+  but once accept mode wrote the block, the file is neither the compiled text nor that text as accept mode rewrote it,
+  so its inline snapshots are refused until the next build: build and run again.
 - **Save before accepting.** Accept mode rewrites the test file on disk. Save the files open in your editor before an
   accepting run, and let the editor reload them afterwards: an editor that saves an older copy over the file undoes
   the rewrite, and a file edited after the build is refused until the next build.
@@ -1098,12 +1131,12 @@ The document carries the two marker lines, and the block between them:
 - **Accept mode.** With `SNAPSHOT_ACCEPT=1` (and the same CI guard as for baselines), a block that differs is written
   between the markers and the assertion passes. The rest of the document keeps every byte, its encoding and its byte
   order mark; the block's lines get the line break of the begin marker's line. The write goes through a temporary
-  file in the document's folder and replaces the file, so the document gets the permissions of a new file. A document
-  that is itself a symbolic link is compared, but accept mode throws an `IOException` for it rather than turn the link
-  into a file: pass the path of the file it leads to. Accepting evaluations of one document run one at a time, within
+  file in the document's folder and replaces the file, and the document keeps its mode (Linux, macOS) or access rules
+  (Windows), as a rewritten source file does. A document that is itself a symbolic link is compared, but accept mode
+  throws an `IOException` for it rather than turn the link into a file: pass the path of the file it leads to. Accepting evaluations of one document run one at a time, within
   a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
-  lock file in the user's lock folder (`SnapshotAssertions` in the user's cache folder on Linux and macOS,
-  `SnapshotAssertions-<user>` in the temporary folder on Windows; see
+  lock file in the user's lock folder (`SnapshotAssertions` in the user's cache folder on Linux and macOS, and in the
+  local application data folder on Windows; see
   [inline snapshots](#writing-and-accepting-an-inline-snapshot) for the details),
   which inline snapshots in the same file share; an evaluation waits up to about 30 seconds while
   another process holds it, then throws an `IOException`, and it observes the test's cancellation token. The lock file

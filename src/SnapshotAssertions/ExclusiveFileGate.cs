@@ -70,14 +70,15 @@ internal static class ExclusiveFileGate
     /// opened.</exception>
     internal static async Task<T> RunAsync<T>(string fullPath, Func<Task<T>> action, CancellationToken cancellationToken)
     {
-        var gate = Gates.GetOrAdd(fullPath, static _ => new SemaphoreSlim(1, 1));
+        var key = LockKey(fullPath);
+        var gate = Gates.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         SafeFileHandle? lockHandle = null;
         try
         {
             var folder = await LockFolderAsync(cancellationToken).ConfigureAwait(false);
             await EnsureLockFolderAsync(folder, cancellationToken).ConfigureAwait(false);
-            var lockPath = LockFilePath(folder, fullPath);
+            var lockPath = LockFilePath(folder, key);
             ExceptionDispatchInfo? denied = null;
             await SnapshotEvaluator.RetryTransientAsync(
                 () =>
@@ -108,16 +109,36 @@ internal static class ExclusiveFileGate
 
     /// <summary>
     /// Returns the path of a file's lock file: in the lock folder (<see cref="LockFolderAsync"/>), named after the prefix
-    /// and a hash of the file's full path in upper case, so that the spellings of one path on a case-insensitive file
-    /// system share it.
+    /// and a hash of the file's key (<see cref="LockKey"/>) in upper case, so that the spellings of one path on a
+    /// case-insensitive file system share it.
     /// </summary>
     /// <param name="folder">The lock folder.</param>
-    /// <param name="fullPath">The full path of the file.</param>
+    /// <param name="key">The file's key.</param>
     /// <returns>The lock file's path.</returns>
-    internal static string LockFilePath(string folder, string fullPath)
+    internal static string LockFilePath(string folder, string key)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant()));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key.ToUpperInvariant()));
         return Path.Combine(folder, LockPrefix + Convert.ToHexString(hash, 0, 16) + ".lock");
+    }
+
+    /// <summary>
+    /// Returns the key a file's gate, lock file and journal are named after: its full path with its folder as the system
+    /// resolves it (through links and junctions; on Windows also short names and substituted drives), so that one file
+    /// reached through two folder paths has one lock. On Windows a folder that does not exist is kept as it is; on Linux
+    /// and macOS the part of its path that exists is resolved. Two hard links to one file, or one file under two mount
+    /// points, still have two keys.
+    /// </summary>
+    /// <param name="fullPath">The full path of the file.</param>
+    /// <returns>The key.</returns>
+    /// <exception cref="IOException">The folder's path passes through more than <see cref="MaxLinks"/> links.</exception>
+    internal static string LockKey(string fullPath)
+    {
+        var folder = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(folder))
+            return fullPath;
+
+        var physical = OperatingSystem.IsWindows() ? WindowsFinalPath.Of(folder) ?? folder : PhysicalPath(folder);
+        return Path.Join(physical, Path.GetFileName(fullPath));
     }
 
     /// <summary>Returns the folder of the lock files and the inline-snapshot journals, resolved once per process: the
@@ -136,10 +157,10 @@ internal static class ExclusiveFileGate
         await ResolveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var candidates = LockFolders(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable("XDG_CACHE_HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            var candidates = LockFolders(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable("XDG_CACHE_HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
             var resolved = Volatile.Read(ref s_lockFolder) ?? await ResolveLockFolderAsync(
                 candidates,
-                static () => TemporaryLockFolder(Path.GetTempPath(), UserName()),
+                DefaultTemporaryLockFolder,
                 folder => EnsureLockFolderAsync(folder, cancellationToken)).ConfigureAwait(false);
             Volatile.Write(ref s_lockFolder, resolved);
             return resolved;
@@ -151,26 +172,52 @@ internal static class ExclusiveFileGate
     }
 
     /// <summary>
-    /// Returns the lock folders to try in the user's own cache folder: on Linux and macOS <c>SnapshotAssertions</c> in
-    /// <c>$XDG_CACHE_HOME</c> when that is an absolute path, then in <c>.cache</c> of the home folder when that is an
-    /// absolute path other than the root. On Linux the temporary folder is shared between users, and the lock folder
-    /// holds copies of source files. None on Windows, whose temporary folder is per user.
+    /// Returns the lock folders to try in the user's own folders, as the lock folder holds copies of source files and a
+    /// temporary folder can be shared between users (on Linux it is; on Windows when <c>TMP</c> points to a shared folder):
+    /// on Linux and macOS <c>SnapshotAssertions</c> in <c>$XDG_CACHE_HOME</c> when that is an absolute path, then in
+    /// <c>.cache</c> of the home folder when that is an absolute path other than the root; on Windows
+    /// <c>SnapshotAssertions</c> in the local application data folder of the user's profile when that is an absolute path.
     /// </summary>
     /// <param name="windows">Whether the system is Windows.</param>
     /// <param name="cacheHome">The <c>XDG_CACHE_HOME</c> variable, or <see langword="null"/>.</param>
     /// <param name="home">The home folder, or <see langword="null"/> or empty without one.</param>
+    /// <param name="localAppData">The local application data folder, or <see langword="null"/> or empty without one.</param>
     /// <returns>The folders, in the order to try them.</returns>
-    internal static List<string> LockFolders(bool windows, string? cacheHome, string? home)
+    internal static List<string> LockFolders(bool windows, string? cacheHome, string? home, string? localAppData)
     {
         var folders = new List<string>();
         if (windows)
-            return folders;
-        if (!string.IsNullOrEmpty(cacheHome) && Path.IsPathRooted(cacheHome))
-            folders.Add(Path.Combine(cacheHome, "SnapshotAssertions"));
-        if (!string.IsNullOrEmpty(home) && Path.IsPathRooted(home) && !string.Equals(Path.TrimEndingDirectorySeparator(home), "/", StringComparison.Ordinal))
-            folders.Add(Path.Combine(home, ".cache", "SnapshotAssertions"));
+            AddIfRooted(folders, localAppData, "SnapshotAssertions");
+        else
+            AddUnixLockFolders(folders, cacheHome, home);
         return folders;
     }
+
+    /// <summary>Adds the lock folders of Linux and macOS (<see cref="LockFolders"/>).</summary>
+    /// <param name="folders">The folders to try.</param>
+    /// <param name="cacheHome">The <c>XDG_CACHE_HOME</c> variable, or <see langword="null"/>.</param>
+    /// <param name="home">The home folder, or <see langword="null"/> or empty without one.</param>
+    private static void AddUnixLockFolders(List<string> folders, string? cacheHome, string? home)
+    {
+        AddIfRooted(folders, cacheHome, "SnapshotAssertions");
+        if (!string.Equals(Path.TrimEndingDirectorySeparator(home ?? ""), "/", StringComparison.Ordinal))
+            AddIfRooted(folders, home, Path.Combine(".cache", "SnapshotAssertions"));
+    }
+
+    /// <summary>Adds a folder under a base folder when the base is an absolute path.</summary>
+    /// <param name="folders">The folders to try.</param>
+    /// <param name="baseFolder">The base folder, or <see langword="null"/> or empty without one.</param>
+    /// <param name="relative">The folder under it.</param>
+    private static void AddIfRooted(List<string> folders, string? baseFolder, string relative)
+    {
+        if (!string.IsNullOrEmpty(baseFolder) && Path.IsPathRooted(baseFolder))
+            folders.Add(Path.Combine(baseFolder, relative));
+    }
+
+    /// <summary>Returns this process's lock folder in the temporary folder (<see cref="TemporaryLockFolder"/>): in the
+    /// temporary folder of the process, named after the user (<see cref="UserName()"/>).</summary>
+    /// <returns>The folder's path.</returns>
+    internal static string DefaultTemporaryLockFolder() => TemporaryLockFolder(Path.GetTempPath(), UserName());
 
     /// <summary>Returns the lock folder in the temporary folder: <c>SnapshotAssertions-&lt;user&gt;</c>, one per user.</summary>
     /// <param name="temporaryFolder">The temporary folder.</param>
@@ -223,7 +270,7 @@ internal static class ExclusiveFileGate
     {
         if (OperatingSystem.IsWindows())
         {
-            Directory.CreateDirectory(folder);
+            WindowsLockFolder.Ensure(folder);
             return;
         }
 
@@ -403,25 +450,58 @@ internal static class ExclusiveFileGate
     internal static List<string> FoldersOnPath(string path)
     {
         var reached = new List<string> { "/" };
+        Walk(path, reached);
+        return reached;
+    }
+
+    /// <summary>Returns the path of a folder as the system resolves it, the walk of <see cref="FoldersOnPath"/>: links
+    /// followed, <c>..</c> in a link's target taken from the folder reached. A missing folder on the way is taken as a
+    /// name.</summary>
+    /// <param name="path">The folder.</param>
+    /// <returns>The folder reached.</returns>
+    /// <exception cref="IOException">The path passes through more than <see cref="MaxLinks"/> links, as in a loop.</exception>
+    [UnsupportedOSPlatform("windows")]
+    internal static string PhysicalPath(string path) => Walk(path, reached: null);
+
+    /// <summary>Walks a path as the system resolves it (<see cref="FoldersOnPath"/>).</summary>
+    /// <param name="path">The folder.</param>
+    /// <param name="reached">Collects each folder and link passed, once; or <see langword="null"/>.</param>
+    /// <returns>The folder reached.</returns>
+    /// <exception cref="IOException">The path passes through more than <see cref="MaxLinks"/> links.</exception>
+    [UnsupportedOSPlatform("windows")]
+    private static string Walk(string path, List<string>? reached)
+    {
         var names = new Stack<string>();
         PushNames(names, Path.GetFullPath(path));
         var current = "/";
         var links = 0;
         while (names.TryPop(out var name))
         {
-            if (string.Equals(name, ".", StringComparison.Ordinal) || string.Equals(name, "..", StringComparison.Ordinal))
+            if (DotStep(name, current) is { } dotted)
             {
-                current = string.Equals(name, "..", StringComparison.Ordinal) ? Path.GetDirectoryName(current) ?? current : current;
+                current = dotted;
                 continue;
             }
 
             var next = Path.Join(current, name);
-            if (!reached.Contains(next))
+            if (reached is not null && !reached.Contains(next))
                 reached.Add(next);
             current = new DirectoryInfo(next).LinkTarget is { } target ? FollowLink(names, current, target, path, ++links) : next;
         }
 
-        return reached;
+        return current;
+    }
+
+    /// <summary>Returns the folder that <c>.</c> or <c>..</c> leads to from a folder: the folder itself, or the folder
+    /// that holds it (the root for the root).</summary>
+    /// <param name="name">The name.</param>
+    /// <param name="current">The folder reached so far.</param>
+    /// <returns>The folder, or <see langword="null"/> for any other name.</returns>
+    private static string? DotStep(string name, string current)
+    {
+        if (string.Equals(name, ".", StringComparison.Ordinal))
+            return current;
+        return string.Equals(name, "..", StringComparison.Ordinal) ? Path.GetDirectoryName(current) ?? current : null;
     }
 
     /// <summary>Puts a link's target in place of the link: its names are walked next, from the root for an absolute
@@ -508,16 +588,26 @@ internal static class ExclusiveFileGate
         return null;
     }
 
-    /// <summary>
-    /// Reads the statuses of folders without following a link at the end of a path (as <c>lstat</c> does). .NET has no
-    /// API that reads a file's owner; a tar entry that <see cref="TarWriter"/> writes from a file on a system with Unix
-    /// file modes records the file's type, owner ID and mode.
-    /// </summary>
+    /// <summary>Reads the statuses of folders without following a link at the end of a path (as <c>lstat</c> does), from
+    /// their tar entries (<see cref="ReadEntriesAsync"/>).</summary>
     /// <param name="paths">The folders.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>Their statuses, in the same order.</returns>
     [UnsupportedOSPlatform("windows")]
     internal static async Task<FolderStatus[]> ReadStatusesAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+        => Array.ConvertAll(await ReadEntriesAsync(paths, cancellationToken).ConfigureAwait(false), StatusOf);
+
+    /// <summary>
+    /// Reads the tar entries of files or folders, without following a link at the end of a path (as <c>lstat</c> does).
+    /// .NET has no API that reads a file's owner or group; a tar entry that <see cref="TarWriter"/> writes from a file on
+    /// a system with Unix file modes records the file's type, owner ID, group ID and mode. The archive is kept in memory,
+    /// with a file's content.
+    /// </summary>
+    /// <param name="paths">The files or folders.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>Their entries, in the same order.</returns>
+    [UnsupportedOSPlatform("windows")]
+    internal static async Task<TarEntry[]> ReadEntriesAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
         var archive = new MemoryStream();
         await using var disposeArchive = archive.ConfigureAwait(false);
@@ -531,10 +621,10 @@ internal static class ExclusiveFileGate
         archive.Position = 0;
         var reader = new TarReader(archive);
         await using var disposeReader = reader.ConfigureAwait(false);
-        var statuses = new FolderStatus[paths.Count];
-        for (var i = 0; i < statuses.Length; i++)
-            statuses[i] = StatusOf((await reader.GetNextEntryAsync(cancellationToken: cancellationToken).ConfigureAwait(false))!);
-        return statuses;
+        var entries = new TarEntry[paths.Count];
+        for (var i = 0; i < entries.Length; i++)
+            entries[i] = (await reader.GetNextEntryAsync(cancellationToken: cancellationToken).ConfigureAwait(false))!;
+        return entries;
     }
 
     /// <summary>Returns the status that a tar entry records.</summary>
@@ -548,7 +638,7 @@ internal static class ExclusiveFileGate
     /// <param name="folder">The folder.</param>
     /// <exception cref="IOException">The folder cannot be written.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder cannot be written.</exception>
-    private static void CheckWritable(string folder)
+    internal static void CheckWritable(string folder)
     {
         using var probe = File.OpenHandle(Path.Combine(folder, "write-check-" + Path.GetRandomFileName()), FileMode.CreateNew, FileAccess.Write, FileShare.None, FileOptions.DeleteOnClose);
     }

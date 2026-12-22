@@ -104,7 +104,8 @@ internal static class InlineSnapshotLocator
         => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 
     /// <summary>Reads a call from its name token: the first argument, positional or named <c>expected:</c>, up to the
-    /// comma or closing parenthesis outside brackets.</summary>
+    /// comma or closing parenthesis outside brackets. The call's line is the line of its opening parenthesis, which the
+    /// compiler records as the caller's line.</summary>
     /// <param name="text">The source.</param>
     /// <param name="tokens">The source's tokens.</param>
     /// <param name="name">The index of the method name.</param>
@@ -115,18 +116,18 @@ internal static class InlineSnapshotLocator
         var open = tokens[name + 1];
         var start = name + 2;
         if (start >= tokens.Count || IsPunctuation(text, tokens[start], ')'))
-            return new InlineCall(nameToken.Line, nameToken.Start, InlineArgumentKind.Absent, open.End, 0);
+            return new InlineCall(open.Line, nameToken.Start, InlineArgumentKind.Absent, open.End, 0);
 
         if (start + 1 < tokens.Count && tokens[start].Kind is CSharpTokenKind.Identifier && IsPunctuation(text, tokens[start + 1], ':'))
         {
             if (!IsWord(text, tokens[start], ExpectedParameterName))
-                return new InlineCall(nameToken.Line, nameToken.Start, InlineArgumentKind.Other, tokens[start].Start, 0);
+                return new InlineCall(open.Line, nameToken.Start, InlineArgumentKind.Other, tokens[start].Start, 0);
             start += 2;
         }
 
         var end = ArgumentEnd(text, tokens, start);
         var kind = end == start ? KindOf(text, tokens[start]) : InlineArgumentKind.Other;
-        return new InlineCall(nameToken.Line, nameToken.Start, kind, tokens[start].Start, tokens[end].End - tokens[start].Start);
+        return new InlineCall(open.Line, nameToken.Start, kind, tokens[start].Start, tokens[end].End - tokens[start].Start);
     }
 
     /// <summary>Classifies an argument of one token.</summary>

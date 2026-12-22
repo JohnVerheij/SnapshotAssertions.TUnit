@@ -2,10 +2,10 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,8 +15,9 @@ namespace SnapshotAssertions;
 /// <summary>
 /// The checksums the compiler recorded for the source files of the test assemblies: a portable PDB holds, per source
 /// document, the SHA-256 of the bytes it compiled, under the same path that <c>[CallerFilePath]</c> records. Accept mode
-/// compares a source file with it to know whether the file is the text this build's line numbers refer to. Read once per
-/// process from the PDB files next to the test binary and from the PDBs embedded in its assemblies.
+/// compares a source file with it to know whether the file is the text this build's line numbers refer to. Read from the
+/// assemblies loaded in the process from the test binary's folder, each with its own PDB, and read again when more are
+/// loaded.
 /// </summary>
 internal static class CompiledSourceChecksums
 {
@@ -27,11 +28,11 @@ internal static class CompiledSourceChecksums
     /// temporary source files.</summary>
     private static readonly ConcurrentDictionary<string, RecordedChecksum> Registered = new(StringComparer.Ordinal);
 
-    /// <summary>Lets one caller read the PDBs next to the test binary while the others wait.</summary>
+    /// <summary>Lets one caller read the PDBs while the others wait.</summary>
     private static readonly SemaphoreSlim LoadGate = new(1, 1);
 
-    /// <summary>The checksums of the PDBs next to the test binary, once read.</summary>
-    private static Dictionary<string, RecordedChecksum>? s_fromPdbs;
+    /// <summary>The checksums of the PDBs of the assemblies loaded so far, once read.</summary>
+    private static Loaded? s_loaded;
 
     /// <summary>Returns the checksum the compiler recorded for a source file.</summary>
     /// <param name="recordedPath">The path as <c>[CallerFilePath]</c> recorded it.</param>
@@ -41,21 +42,37 @@ internal static class CompiledSourceChecksums
     {
         if (Registered.TryGetValue(recordedPath, out var registered))
             return registered;
-        var fromPdbs = Volatile.Read(ref s_fromPdbs) ?? await LoadOnceAsync(cancellationToken).ConfigureAwait(false);
-        return fromPdbs.TryGetValue(recordedPath, out var fromPdb) ? fromPdb : null;
+        var loaded = await CurrentAsync(cancellationToken).ConfigureAwait(false);
+        return loaded.Checksums.TryGetValue(recordedPath, out var fromPdb) ? fromPdb : null;
     }
 
-    /// <summary>Reads the PDBs next to the test binary, the first time only.</summary>
+    /// <summary>Returns the checksums of the assemblies loaded now: those read before, or read again when an assembly was
+    /// loaded since (a helper library that the test assembly uses later).</summary>
     /// <param name="cancellationToken">A token to cancel the wait for another caller's read.</param>
-    /// <returns>The checksums by document path.</returns>
-    private static async Task<Dictionary<string, RecordedChecksum>> LoadOnceAsync(CancellationToken cancellationToken)
+    /// <returns>The checksums, with the assemblies they were read from.</returns>
+    private static async Task<Loaded> CurrentAsync(CancellationToken cancellationToken)
     {
+        var loadedNow = AppDomain.CurrentDomain.GetAssemblies();
+        var known = Volatile.Read(ref s_loaded);
+        if (known is not null && known.LoadedCount == loadedNow.Length)
+            return known;
+
+        var assemblies = LoadedAssemblies(loadedNow, AppContext.BaseDirectory);
+        if (known is not null && known.Covers(assemblies))
+            return known;
+
         await LoadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var loaded = Volatile.Read(ref s_fromPdbs) ?? await LoadAsync(AppContext.BaseDirectory, TestAssemblyFile(Assembly.GetEntryAssembly())).ConfigureAwait(false);
-            Volatile.Write(ref s_fromPdbs, loaded);
-            return loaded;
+            known = Volatile.Read(ref s_loaded);
+            if (known is null || !known.Covers(assemblies))
+            {
+                var testAssembly = Assembly.GetEntryAssembly() is { } entry ? FileOf(entry, AppContext.BaseDirectory) : null;
+                known = new Loaded(await LoadAsync(testAssembly, assemblies).ConfigureAwait(false), [.. assemblies], loadedNow.Length);
+                Volatile.Write(ref s_loaded, known);
+            }
+
+            return known;
         }
         finally
         {
@@ -63,14 +80,34 @@ internal static class CompiledSourceChecksums
         }
     }
 
-    /// <summary>Returns the running test assembly's file: the entry assembly, the test application under Microsoft.Testing
-    /// Platform, by its name in the test binary's folder (a single-file host has no such file, and no PDB).</summary>
-    /// <param name="entryAssembly">The entry assembly, or <see langword="null"/> when the process has none.</param>
-    /// <returns>The file's path, or <see langword="null"/> without an entry assembly.</returns>
-    internal static string? TestAssemblyFile(Assembly? entryAssembly)
+    /// <summary>Returns the files of loaded assemblies in a folder: an assembly whose file of its name is there (an
+    /// assembly loaded from elsewhere, from memory or generated, has none).</summary>
+    /// <param name="assemblies">The loaded assemblies.</param>
+    /// <param name="folder">The folder: the test binary's.</param>
+    /// <returns>Their files, each with the module version ID of the loaded assembly.</returns>
+    internal static List<AssemblyFile> LoadedAssemblies(IEnumerable<Assembly> assemblies, string folder)
     {
-        var name = entryAssembly?.GetName().Name;
-        return name is null ? null : Path.Combine(AppContext.BaseDirectory, name + ".dll");
+        var files = new List<AssemblyFile>();
+        foreach (var assembly in assemblies)
+        {
+            if (FileOf(assembly, folder) is { } file)
+                files.Add(file);
+        }
+
+        return files;
+    }
+
+    /// <summary>Returns the file of a loaded assembly in a folder, by its name (a single-file host has no such file, and no
+    /// PDB), with the module version ID of the loaded assembly, which the file must have.</summary>
+    /// <param name="assembly">The assembly.</param>
+    /// <param name="folder">The folder.</param>
+    /// <returns>The file, or <see langword="null"/> when the folder has none of its name.</returns>
+    internal static AssemblyFile? FileOf(Assembly assembly, string folder)
+    {
+        if (assembly.IsDynamic || assembly.GetName().Name is not { Length: > 0 } name)
+            return null;
+        var path = Path.Combine(folder, name + ".dll");
+        return File.Exists(path) ? new AssemblyFile(path, assembly.ManifestModule.ModuleVersionId) : null;
     }
 
     /// <summary>Registers the checksum of a source file, as a build would have recorded it.</summary>
@@ -90,46 +127,31 @@ internal static class CompiledSourceChecksums
     internal static string Of(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     /// <summary>
-    /// Reads the checksums the running test assembly vouches for, and those of its folder. The test assembly's own
-    /// portable PDB (next to it or embedded) records the files it compiled, and no other PDB speaks for those; the other
-    /// PDBs and assemblies of the folder record the files of the libraries it uses (an inline snapshot in a shared helper
-    /// library). A test assembly without a readable portable PDB vouches for nothing, so nothing is returned: another PDB
-    /// that records the same path cannot stand in for the build of the running tests. Without a test assembly (a host
-    /// that has no entry assembly) the folder alone is read.
+    /// Reads the checksums that the running test assembly vouches for, and those of the other assemblies. The test
+    /// assembly's own portable PDB records the files it compiled, and no other PDB speaks for those; the other assemblies'
+    /// PDBs record the files of the libraries it uses (an inline snapshot in a shared helper library). A test assembly
+    /// without a readable portable PDB vouches for nothing, so nothing is returned: another PDB that records the same path
+    /// cannot stand in for the build of the running tests. Without a test assembly (a host that has no entry assembly) the
+    /// other assemblies are read alone. Each PDB is the assembly's own (<see cref="ReadAsync"/>).
     /// </summary>
-    /// <param name="folder">The folder.</param>
-    /// <param name="testAssembly">The running test assembly's file, or <see langword="null"/> or empty without one.</param>
+    /// <param name="testAssembly">The running test assembly's file, or <see langword="null"/> without one.</param>
+    /// <param name="assemblies">The files of the loaded assemblies; the test assembly may be among them.</param>
     /// <returns>The checksums by document path.</returns>
-    internal static async Task<Dictionary<string, RecordedChecksum>> LoadAsync(string folder, string? testAssembly)
+    internal static async Task<Dictionary<string, RecordedChecksum>> LoadAsync(AssemblyFile? testAssembly, IReadOnlyList<AssemblyFile> assemblies)
     {
-        if (string.IsNullOrEmpty(testAssembly))
-            return await LoadAsync(folder).ConfigureAwait(false);
-
         var own = new Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
-        var pdb = Path.ChangeExtension(testAssembly, ".pdb");
-        var hasPdbFile = File.Exists(pdb);
-        await ReadAsync(hasPdbFile ? pdb : testAssembly, own, embedded: !hasPdbFile).ConfigureAwait(false);
-        if (own.Count is 0)
-            return own;
+        if (testAssembly is { } test)
+        {
+            await ReadAsync(test, own).ConfigureAwait(false);
+            if (own.Count is 0)
+                return own;
+        }
 
-        var checksums = await LoadAsync(folder).ConfigureAwait(false);
+        var checksums = new Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
+        foreach (var assembly in assemblies)
+            await ReadAsync(assembly, checksums).ConfigureAwait(false);
         foreach (var (path, checksum) in own)
             checksums[path] = checksum;
-        return checksums;
-    }
-
-    /// <summary>Reads the checksums of every source document of the PDB files in a folder, and of the PDBs embedded in
-    /// the folder's assemblies that have no PDB file. A file that is not a portable PDB or an assembly is skipped.</summary>
-    /// <param name="folder">The folder.</param>
-    /// <returns>The checksums by document path.</returns>
-    internal static async Task<Dictionary<string, RecordedChecksum>> LoadAsync(string folder)
-    {
-        var checksums = new Dictionary<string, RecordedChecksum>(StringComparer.Ordinal);
-        foreach (var pdb in Directory.EnumerateFiles(folder, "*.pdb"))
-            await ReadAsync(pdb, checksums, embedded: false).ConfigureAwait(false);
-        foreach (var assembly in Directory.EnumerateFiles(folder, "*.dll").Where(static assembly => !File.Exists(Path.ChangeExtension(assembly, ".pdb"))))
-            await ReadAsync(assembly, checksums, embedded: true).ConfigureAwait(false);
-
         return checksums;
     }
 
@@ -159,37 +181,61 @@ internal static class CompiledSourceChecksums
     /// <returns><see langword="true"/> for such an exception.</returns>
     internal static bool IsUnreadable(Exception exception) => exception is not OperationCanceledException;
 
-    /// <summary>Reads the documents of a PDB file, or of the PDB embedded in an assembly.</summary>
-    /// <param name="file">The PDB file or the assembly.</param>
+    /// <summary>
+    /// Reads the documents of an assembly's own portable PDB: the PDB file next to it whose ID is the one the assembly
+    /// records (a PDB of another build is passed over, and one that cannot be read too), else the PDB embedded in it. Only
+    /// the assembly's folder is searched, not the path its build recorded. An assembly that is not the loaded one (another
+    /// module version ID), and a file that is not an assembly, record nothing.
+    /// </summary>
+    /// <param name="assembly">The assembly's file.</param>
     /// <param name="checksums">The checksums by document path.</param>
-    /// <param name="embedded">Whether <paramref name="file"/> is an assembly with an embedded PDB.</param>
     /// <returns>A task that completes when the documents are read.</returns>
-    private static async Task ReadAsync(string file, Dictionary<string, RecordedChecksum> checksums, bool embedded)
+    private static async Task ReadAsync(AssemblyFile assembly, Dictionary<string, RecordedChecksum> checksums)
     {
         try
         {
-            var stream = File.OpenRead(file);
+            var stream = File.OpenRead(assembly.Path);
             await using var disposeStream = stream.ConfigureAwait(false);
-            if (embedded)
-                ReadEmbedded(stream, checksums);
-            else
-                ReadDocuments(MetadataReaderProvider.FromPortablePdbStream(stream), checksums);
+            using var reader = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            var metadata = reader.GetMetadataReader();
+            if (metadata.GetGuid(metadata.GetModuleDefinition().Mvid) != assembly.ModuleVersionId)
+                return;
+
+            var folder = Path.GetDirectoryName(Path.GetFullPath(assembly.Path));
+            MetadataReaderProvider? pdb = null;
+            try
+            {
+                if (reader.TryOpenAssociatedPortablePdb(assembly.Path, path => OpenInFolder(path, folder), out pdb, out _) && pdb is not null)
+                    ReadDocuments(pdb, checksums);
+            }
+            finally
+            {
+                pdb?.Dispose();
+            }
         }
         catch (Exception exception) when (IsUnreadable(exception))
         {
-            // Not a portable PDB (a Windows PDB) or not an assembly, a damaged one, or not readable: it records no
-            // checksums for us.
+            // Not an assembly, a damaged one, or not readable, or its PDB is not portable or damaged and it embeds none:
+            // it records no checksums for us.
         }
     }
 
-    /// <summary>Reads the documents of the portable PDB embedded in an assembly, if it has one.</summary>
-    /// <param name="stream">The assembly.</param>
-    /// <param name="checksums">The checksums by document path.</param>
-    private static void ReadEmbedded(Stream stream, Dictionary<string, RecordedChecksum> checksums)
+    /// <summary>Opens a PDB file when it is in the assembly's folder and can be opened.</summary>
+    /// <param name="path">The PDB file.</param>
+    /// <param name="folder">The assembly's folder.</param>
+    /// <returns>The file, or <see langword="null"/>, so that the embedded PDB is read instead.</returns>
+    internal static FileStream? OpenInFolder(string path, string? folder)
     {
-        using var assembly = new PEReader(stream, PEStreamOptions.LeaveOpen);
-        foreach (var entry in assembly.ReadDebugDirectory().Where(static entry => entry.Type is DebugDirectoryEntryType.EmbeddedPortablePdb))
-            ReadDocuments(assembly.ReadEmbeddedPortablePdbDebugDirectoryData(entry), checksums);
+        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), folder, StringComparison.Ordinal))
+            return null;
+        try
+        {
+            return File.OpenRead(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Reads the documents of a portable PDB.</summary>
@@ -197,14 +243,30 @@ internal static class CompiledSourceChecksums
     /// <param name="checksums">The checksums by document path.</param>
     private static void ReadDocuments(MetadataReaderProvider provider, Dictionary<string, RecordedChecksum> checksums)
     {
-        using (provider)
+        var reader = provider.GetMetadataReader();
+        foreach (var handle in reader.Documents)
         {
-            var reader = provider.GetMetadataReader();
-            foreach (var handle in reader.Documents)
-            {
-                var document = reader.GetDocument(handle);
-                Add(checksums, reader.GetString(document.Name), ChecksumOf(reader.GetGuid(document.HashAlgorithm), reader.GetBlobBytes(document.Hash)));
-            }
+            var document = reader.GetDocument(handle);
+            Add(checksums, reader.GetString(document.Name), ChecksumOf(reader.GetGuid(document.HashAlgorithm), reader.GetBlobBytes(document.Hash)));
         }
+    }
+
+    /// <summary>The file of a loaded assembly.</summary>
+    /// <param name="Path">The file.</param>
+    /// <param name="ModuleVersionId">The module version ID of the loaded assembly.</param>
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct AssemblyFile(string Path, Guid ModuleVersionId);
+
+    /// <summary>The checksums read from the PDBs of a set of assemblies.</summary>
+    /// <param name="Checksums">The checksums by document path.</param>
+    /// <param name="Assemblies">The assemblies they were read from.</param>
+    /// <param name="LoadedCount">The number of assemblies loaded in the process then, so that a call that finds as many
+    /// loaded skips the look for new ones.</param>
+    internal sealed record Loaded(Dictionary<string, RecordedChecksum> Checksums, HashSet<AssemblyFile> Assemblies, int LoadedCount)
+    {
+        /// <summary>Returns whether the checksums were read from all of these assemblies.</summary>
+        /// <param name="assemblies">The assemblies loaded now.</param>
+        /// <returns><see langword="true"/> when no assembly is new.</returns>
+        internal bool Covers(List<AssemblyFile> assemblies) => Assemblies.IsSupersetOf(assemblies);
     }
 }

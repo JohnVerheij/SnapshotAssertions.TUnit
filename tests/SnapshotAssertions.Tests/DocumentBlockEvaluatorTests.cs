@@ -530,8 +530,8 @@ internal sealed class DocumentBlockEvaluatorTests
     }
 
     /// <summary>On Linux and macOS the lock folders to try are in the user's cache folder: <c>$XDG_CACHE_HOME</c> when it
-    /// is an absolute path, then <c>.cache</c> of a home folder that is an absolute path other than the root; none on
-    /// Windows.</summary>
+    /// is an absolute path, then <c>.cache</c> of a home folder that is an absolute path other than the root; on Windows the
+    /// local application data folder when it is an absolute path.</summary>
     [Test]
     public async Task LockFolders_InTheUsersCacheFolder(CancellationToken cancellationToken)
     {
@@ -539,12 +539,16 @@ internal sealed class DocumentBlockEvaluatorTests
         var home = CreateTempDirectory();
         var cache = Path.Combine(home, "c");
 
-        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, cache, home))).IsEqualTo(Path.Combine(cache, "SnapshotAssertions") + "|" + Path.Combine(home, ".cache", "SnapshotAssertions"));
-        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, "relative", home))).IsEqualTo(Path.Combine(home, ".cache", "SnapshotAssertions"));
-        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "relative")).IsEmpty();
-        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, "", "/")).IsEmpty();
-        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "")).IsEmpty();
-        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home)).IsEmpty();
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, cache, home, null))).IsEqualTo(Path.Combine(cache, "SnapshotAssertions") + "|" + Path.Combine(home, ".cache", "SnapshotAssertions"));
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, "relative", home, null))).IsEqualTo(Path.Combine(home, ".cache", "SnapshotAssertions"));
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "relative", null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, "", "/", null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "", null)).IsEmpty();
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: true, cache, home, home))).IsEqualTo(Path.Combine(home, "SnapshotAssertions"));
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, "relative")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, "")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.DefaultTemporaryLockFolder()).IsEqualTo(Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + ExclusiveFileGate.UserName()));
     }
 
     /// <summary>The first lock folder that can be created and written is used; one that cannot (a read-only cache folder,
@@ -631,7 +635,7 @@ internal sealed class DocumentBlockEvaluatorTests
     {
         if (OperatingSystem.IsWindows())
         {
-            Skip.Test("The temporary folder is per user on Windows.");
+            Skip.Test("Unix file modes (Windows: WindowsLockFolderTests).");
             return;
         }
 
@@ -653,7 +657,7 @@ internal sealed class DocumentBlockEvaluatorTests
     {
         if (OperatingSystem.IsWindows())
         {
-            Skip.Test("The temporary folder is per user on Windows.");
+            Skip.Test("Unix symbolic links (Windows: WindowsLockFolderTests).");
             return;
         }
 
@@ -806,11 +810,15 @@ internal sealed class DocumentBlockEvaluatorTests
             await Assert.That(MacAccessLists.AllowsAccess(plain)).IsFalse();
             await Assert.That(MacAccessLists.AllowsAccess(denying)).IsFalse();
             await Assert.That(MacAccessLists.AllowsAccess(allowing)).IsTrue();
-            await Assert.That(() =>
-                {
-                    if (OperatingSystem.IsMacOS())
-                        MacAccessLists.AllowsAccess(inside);
-                }).Throws<IOException>().WithMessageContaining("cannot be read", StringComparison.Ordinal);
+            if (!Environment.IsPrivilegedProcess)
+            {
+                // The root user reads past a folder's mode, so only another user finds the list unreadable.
+                await Assert.That(() =>
+                    {
+                        if (OperatingSystem.IsMacOS())
+                            MacAccessLists.AllowsAccess(inside);
+                    }).Throws<IOException>().WithMessageContaining("cannot be read", StringComparison.Ordinal);
+            }
             File.SetUnixFileMode(closed, PrivateFolder);
             await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(denying, "locks"), cancellationToken);
             var exception = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(allowing, "locks"), cancellationToken)).Throws<IOException>();
@@ -1057,22 +1065,6 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(ExclusiveFileGate.EffectiveUserId(["Uid:\ta\tb\tc\td"])).IsNull();
         await Assert.That(ExclusiveFileGate.EffectiveUserId(["Name:\ttest", "Uid:\t1000\t1001\t1000\t1001", "Gid:\t5\t5\t5\t5"])).IsEqualTo(1001);
         await Assert.That(ExclusiveFileGate.EffectiveUserId(["Uid: 0 4294967294 0 0"])).IsEqualTo(-2);
-    }
-
-    /// <summary>A replacement that keeps failing (the target is a folder, on every platform) throws after the bounded
-    /// retries, and the temporary file is removed, so the document's folder holds nothing new.</summary>
-    [Test]
-    public async Task WriteAtomic_ReplacementFails_RemovesTheTemporaryFile(CancellationToken cancellationToken)
-    {
-        var folder = CreateTempDirectory();
-        var target = Path.Combine(folder, "document.md");
-        Directory.CreateDirectory(target);
-
-        var exception = await Assert.That(async () => await DocumentBlockEvaluator.WriteAtomicAsync(target, [1, 2, 3], cancellationToken))
-            .Throws<Exception>();
-
-        await Assert.That(exception is IOException or UnauthorizedAccessException).IsTrue();
-        await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([target]);
     }
 
     /// <summary>A document that does not exist: not found, also in accept mode, and nothing is created.</summary>

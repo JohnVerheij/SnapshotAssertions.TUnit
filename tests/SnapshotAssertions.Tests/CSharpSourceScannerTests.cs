@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -229,6 +230,10 @@ internal sealed class CSharpSourceScannerTests
     [Test]
     [Arguments("#line 5", true)]
     [Arguments("# \t line\t(1, 1) - (1, 9) \"a.cs\"", true)]
+    [Arguments("#\u00A0line\u00A05", true)]
+    [Arguments("#\u2003line\u3000(1, 1) - (1, 9) \"a.cs\"", true)]
+    [Arguments("#\u00A0line\u00A0default", false)]
+    [Arguments("#line\u00A0hidden", false)]
     [Arguments("#line default", false)]
     [Arguments("#line hidden", false)]
     [Arguments("#line", false)]
@@ -244,6 +249,42 @@ internal sealed class CSharpSourceScannerTests
         await Assert.That(CSharpSourceScanner.RenumbersLines(directive)).IsEqualTo(renumbers);
         await Assert.That(asDirective).IsEqualTo(renumbers);
         await Assert.That(inLiteralOrComment).IsFalse();
+    }
+
+    /// <summary>Every character is tried after the <c>#</c> and after <c>line</c>: a <c>#line</c> directive is seen
+    /// exactly when it is white space to C#, a space separator (Unicode class Zs), a horizontal or vertical tab or a form
+    /// feed, as the language says, or a byte order mark or end-of-file character, which the compiler also skips; except a
+    /// byte order mark right after <c>line</c>, which, as a format character, continues the name, as any character that
+    /// can continue a name does (the compiler reads <c>line\uFEFF</c> and <c>line\u00AD</c> as other names). Checked
+    /// against the compiler for every character. Line ends are left out: a preprocessor line never holds one.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task RenumbersLines_AfterAnyWhiteSpace(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var wrong = new List<string>();
+        for (var code = 0; code <= char.MaxValue; code++)
+        {
+            var c = (char)code;
+            if (c is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029')
+                continue;
+
+            var whiteSpace = c is '\t' or '\v' or '\f' or '\uFEFF' or '\u001A'
+                || char.GetUnicodeCategory(c) is UnicodeCategory.SpaceSeparator;
+            if (CSharpSourceScanner.RenumbersLines($"#{c}line{c}5") != (whiteSpace && c is not '\uFEFF')
+                || CSharpSourceScanner.RenumbersLines($"#{c}line 5") != whiteSpace
+                || CSharpSourceScanner.RenumbersLines($"#{c}line{c}default"))
+            {
+                wrong.Add(code.ToString("X4", CultureInfo.InvariantCulture));
+            }
+        }
+
+        await Assert.That(wrong).IsEmpty();
+        await Assert.That(CSharpSourceScanner.RenumbersLines("#line\uFEFF 5")).IsFalse();
+        await Assert.That(CSharpSourceScanner.RenumbersLines("#line\u00AD 5")).IsFalse();
+        await Assert.That(CSharpSourceScanner.RenumbersLines("#\uFEFFline 5")).IsTrue();
+        await Assert.That(CSharpSourceScanner.RenumbersLines("#line\uFEFF(1, 1) - (1, 9) \"a.cs\"")).IsFalse();
+        await Assert.That(CSharpSourceScanner.RenumbersLines("#line5")).IsFalse();
     }
 
     /// <summary>A Unicode escape is part of an identifier, at its start, after <c>@</c> or inside it, and so are format

@@ -13,10 +13,12 @@ namespace SnapshotAssertions.TUnit;
 /// </summary>
 /// <remarks>
 /// A misuse or a file problem is not reported as a failed assertion: it propagates as its own exception when the
-/// assertion is awaited. That is an <see cref="InvalidOperationException"/> when accept mode cannot rewrite the call, an
-/// <see cref="System.IO.InvalidDataException"/> when the source file is not valid text in its encoding, and an
-/// <see cref="System.IO.IOException"/> or <see cref="UnauthorizedAccessException"/> when the source file cannot be read
-/// or written. The evaluation observes the running test's cancellation token.
+/// assertion is awaited. That is an <see cref="InvalidOperationException"/> when accept mode cannot rewrite the call or
+/// a scrubber returns <see langword="null"/>, an <see cref="System.IO.InvalidDataException"/> when the source file is not
+/// valid text in its encoding, and an <see cref="System.IO.IOException"/> or <see cref="UnauthorizedAccessException"/>
+/// when the source file cannot be read or written, another process holds its lock file for the whole wait (about 30
+/// seconds), or the lock folder fails its checks. The evaluation observes the running test's cancellation token, and is
+/// canceled with an <see cref="OperationCanceledException"/>.
 /// </remarks>
 public sealed class InlineSnapshotAssertion : Assertion<string>
 {

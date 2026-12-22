@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,6 +22,9 @@ namespace SnapshotAssertions;
 /// </remarks>
 public static class SnapshotEvaluator
 {
+    /// <summary>The encoding of the snapshot files this evaluator writes: UTF-8 without a byte order mark.</summary>
+    private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
+
     /// <summary>
     /// Compares <paramref name="actualContent"/> against the baseline at
     /// <paramref name="paths"/>'s expected path, with accept-mode taken from the environment
@@ -186,36 +190,14 @@ public static class SnapshotEvaluator
         return SnapshotResult.Accepted(expectedPath);
     }
 
-    /// <summary>
-    /// Writes <paramref name="content"/> to <paramref name="path"/> atomically: the content goes to a
-    /// uniquely-named temporary file in the same directory, which is then moved over the target. The temporary name
-    /// is a GUID alone, not the target name with a suffix, so a target name close to the file system's limit for one
-    /// name (255 characters on NTFS and ext4) still gets a temporary file. A
-    /// partial or interrupted write lands on the temp, not the target, so a reader never observes a
-    /// half-written baseline (the move publishes either the old or the new content, never a torn mix).
-    /// The per-write temp name also lets parallel writers to <em>different</em> snapshot files run
-    /// without colliding on a shared temp. Parallel writers to the <em>same</em> target (the test processes of
-    /// two target frameworks accepting one project baseline, or tests that share a default name) can meet a
-    /// transient sharing failure on Windows, which the move rides out by trying again; the last writer wins.
-    /// </summary>
-    private static async Task WriteAtomicAsync(string path, string content, CancellationToken cancellationToken)
-    {
-        var tempPath = Path.Join(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
-
-        try
-        {
-            await File.WriteAllTextAsync(tempPath, content, cancellationToken).ConfigureAwait(false);
-            await RetryTransientAsync(() => File.Move(tempPath, path, overwrite: true), path, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            // On success the temp was renamed away and this is a no-op; on any failure (a throwing or
-            // canceled write, or a failed move) it removes the leftover temp so the snapshots directory
-            // is never littered.
-            if (File.Exists(tempPath))
-                File.Delete(tempPath);
-        }
-    }
+    /// <summary>Writes a snapshot file atomically, as UTF-8 without a byte order mark, keeping who can read it
+    /// (<see cref="AtomicFile.WriteAsync"/>).</summary>
+    /// <param name="path">The full path of the file.</param>
+    /// <param name="content">The file's new text.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>A task that completes when the file is replaced.</returns>
+    private static Task WriteAtomicAsync(string path, string content, CancellationToken cancellationToken)
+        => AtomicFile.WriteAsync(path, Utf8WithoutBom.GetBytes(content), cancellationToken);
 
     private static void EnsureDirectoryExists(string filePath)
     {

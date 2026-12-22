@@ -9,6 +9,7 @@ internal enum RecordedChecksumState
     /// <summary>A checksum of another algorithm, such as SHA-1 (<c>ChecksumAlgorithm</c>).</summary>
     OtherAlgorithm,
 
-    /// <summary>Different checksums in different PDBs, such as a stale PDB of an older build.</summary>
+    /// <summary>Different checksums in different PDBs: two libraries that compile one linked file from different
+    /// texts.</summary>
     Conflicting,
 }

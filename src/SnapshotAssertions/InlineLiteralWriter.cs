@@ -156,14 +156,16 @@ internal static class InlineLiteralWriter
     private const string EscapeLetters = "\\\"0abfnrtv";
 
     /// <summary>Returns whether a character is one an editor could change or a reader could not see: a control character
-    /// other than a tab (including DEL, the C1 controls and U+0085), U+2028, U+2029, or a format character such as a
-    /// byte order mark or a zero-width or bidirectional control.</summary>
+    /// other than a tab (including DEL, the C1 controls and U+0085), U+2028, U+2029, a format character such as a
+    /// byte order mark or a zero-width or bidirectional control, or a space other than U+0020 (such as a no-break or a
+    /// narrow no-break space, which a reader takes for a space).</summary>
     /// <param name="c">The character.</param>
     /// <returns><see langword="true"/> for such a character.</returns>
     private static bool IsInvisible(char c)
         => (char.IsControl(c) && c is not '\t')
             || c is '\u2028' or '\u2029'
-            || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.Format;
+            || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.Format
+            || (CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.SpaceSeparator && c is not ' ');
 
     /// <summary>Returns whether a surrogate pair starts at an index and encodes a format character, such as a tag
     /// character (U+E0001, U+E0020 to U+E007F).</summary>

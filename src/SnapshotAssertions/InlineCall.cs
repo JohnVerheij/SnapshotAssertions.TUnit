@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 namespace SnapshotAssertions;
 
 /// <summary>A call of an inline snapshot method found in C# source.</summary>
-/// <param name="Line">The 1-based line of the method name.</param>
+/// <param name="Line">The 1-based line of the call's opening parenthesis, which the compiler records as the caller's line:
+/// the method name's line, unless the call is split between the name and the parenthesis.</param>
 /// <param name="NameStart">The index of the method name's first character.</param>
 /// <param name="Kind">What the expected argument is.</param>
 /// <param name="ArgumentStart">The index of the argument's first character; for an absent argument, the index right after

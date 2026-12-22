@@ -73,17 +73,34 @@ internal sealed class CSharpSourceScanner
     }
 
     /// <summary>Returns whether a preprocessor line is a <c>#line</c> directive with a line number or a span, which
-    /// renumbers the lines after it; <c>#line default</c> and <c>#line hidden</c> renumber nothing.</summary>
+    /// renumbers the lines after it; <c>#line default</c> and <c>#line hidden</c> renumber nothing. Any C# white space
+    /// may come after the <c>#</c> and after <c>line</c> (<see cref="IsWhiteSpace"/>); a character that can continue a
+    /// name right after <c>line</c>, also a format character such as U+FEFF, makes it another name, as the compiler reads
+    /// it.</summary>
     /// <param name="directive">The line, from its <c>#</c>.</param>
     /// <returns><see langword="true"/> for such a directive.</returns>
     internal static bool RenumbersLines(ReadOnlySpan<char> directive)
     {
-        var name = directive[1..].TrimStart(" \t");
+        var name = SkipWhiteSpace(directive[1..]);
         if (!name.StartsWith("line", StringComparison.Ordinal))
             return false;
 
-        var argument = name[4..].TrimStart(" \t");
+        if (name.Length > 4 && IsIdentifierPart(name[4]))
+            return false;
+
+        var argument = SkipWhiteSpace(name[4..]);
         return argument.Length < name.Length - 4 && argument.Length > 0 && (char.IsAsciiDigit(argument[0]) || argument[0] is '(');
+    }
+
+    /// <summary>Returns a text without its leading C# white space (<see cref="IsWhiteSpace"/>).</summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The text from its first character that is not white space.</returns>
+    private static ReadOnlySpan<char> SkipWhiteSpace(ReadOnlySpan<char> text)
+    {
+        var start = 0;
+        while (start < text.Length && IsWhiteSpace(text[start]))
+            start++;
+        return text[start..];
     }
 
     /// <summary>Returns whether a character ends a line in C# source.</summary>
