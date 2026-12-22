@@ -20,7 +20,7 @@ jobs:
     # Shared family CI: build, tests with coverage, license gate, pack, smoke test against the packed
     # package, Native AOT gate. See https://github.com/JohnVerheij/assertions-ci for the inputs and the
     # repository contract.
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@5673272e18ec6f919c0be5193de215f68269515b # v1.14.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@44eb1a86442265f96131915c44e41d184b1c4af8 # ci/coverage-all-systems
     with:
       package: SnapshotAssertions
       expected-package-files: |
