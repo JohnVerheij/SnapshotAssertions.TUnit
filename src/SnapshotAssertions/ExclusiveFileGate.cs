@@ -61,14 +61,16 @@ internal static class ExclusiveFileGate
     /// </summary>
     /// <typeparam name="T">The result type.</typeparam>
     /// <param name="fullPath">The full path of the file.</param>
-    /// <param name="action">The read-compare-write.</param>
+    /// <param name="action">The read-compare-write, called with the path to read and write the file at: the one the lock is
+    /// for (<see cref="LockKey"/>), so that a link in <paramref name="fullPath"/> that leads elsewhere by then does not turn
+    /// the write onto a file that another run holds.</param>
     /// <param name="cancellationToken">A token to cancel the wait.</param>
     /// <returns>The result of <paramref name="action"/>.</returns>
     /// <exception cref="IOException">Another process held the lock file for the whole wait, or the lock folder fails a
     /// check of <see cref="EnsureLockFolderAsync"/>.</exception>
     /// <exception cref="UnauthorizedAccessException">The lock folder cannot be written, or the lock file cannot be
     /// opened.</exception>
-    internal static async Task<T> RunAsync<T>(string fullPath, Func<Task<T>> action, CancellationToken cancellationToken)
+    internal static async Task<T> RunAsync<T>(string fullPath, Func<string, Task<T>> action, CancellationToken cancellationToken)
     {
         var key = LockKey(fullPath);
         var gate = Gates.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
@@ -107,7 +109,7 @@ internal static class ExclusiveFileGate
                 LockAttempts,
                 cancellationToken).ConfigureAwait(false);
             denied?.Throw();
-            return await action().ConfigureAwait(false);
+            return await action(key).ConfigureAwait(false);
         }
         finally
         {

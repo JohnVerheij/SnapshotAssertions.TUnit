@@ -215,9 +215,12 @@ internal sealed class WindowsLockFolderTests
 
     /// <summary>A repair that stops because the folder's rules cannot be changed has closed every file in it and opened none,
     /// also not one that was closed before; the next check repairs the rest, and the files then inherit the folder's rules.</summary>
+    /// <param name="refused">Whether the change is refused, or has no effect.</param>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Ensure_RepairStops_NextCheckFinishesIt(CancellationToken ct)
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Ensure_RepairStops_NextCheckFinishesIt(bool refused, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -240,10 +243,7 @@ internal sealed class WindowsLockFolderTests
             FileInfo[] files = [closed, inheriting, open];
             foreach (var file in files)
                 await File.WriteAllTextAsync(file.FullName, "copy", ct);
-            var own = new FileSecurity();
-            own.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            own.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
-            closed.SetAccessControl(own);
+            closed.SetAccessControl(WindowsReplacementAccess.OwnerOnly());
             var everyone = open.GetAccessControl(AccessControlSections.Access);
             everyone.AddAccessRule(EveryoneRead(InheritanceFlags.None));
             open.SetAccessControl(everyone);
@@ -252,7 +252,13 @@ internal sealed class WindowsLockFolderTests
             await Assert.That(() =>
                 {
                     if (OperatingSystem.IsWindows())
-                        WindowsLockFolder.Ensure(directory.FullName, static (_, _) => throw new UnauthorizedAccessException("denied"));
+                    {
+                        WindowsLockFolder.Ensure(directory.FullName, (_, _) =>
+                        {
+                            if (refused)
+                                throw new UnauthorizedAccessException("denied");
+                        });
+                    }
                 }).Throws<IOException>();
 
             await Assert.That(ClosedFiles()).IsEqualTo("closed.txt inheriting.txt open.txt");
@@ -389,7 +395,7 @@ internal sealed class WindowsLockFolderTests
 
         var opened = await ExclusiveFileGate.RunAsync(
             Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "Tests.cs"),
-            () =>
+            file =>
             {
                 if (!OperatingSystem.IsWindows())
                     return Task.FromResult(true);

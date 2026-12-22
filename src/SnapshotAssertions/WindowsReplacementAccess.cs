@@ -113,14 +113,18 @@ internal sealed class WindowsReplacementAccess(string path, string temporaryPath
     /// <returns>Its access rules.</returns>
     private static FileSecurity ReadAccess(string path) => new FileInfo(AtomicFile.TargetOf(path)).GetAccessControl(AccessControlSections.Access);
 
-    /// <summary>Writes a file's access rules as text, in their order and with whether they are inherited.</summary>
+    /// <summary>Writes a file's access rules as text, in their order and with whether they are inherited. A file without an
+    /// access list, which lets everyone in, differs from one with an empty list, which lets no one in.</summary>
     /// <param name="access">The file's rules.</param>
     /// <param name="includeExplicit">Whether to write the file's own rules too, or only those it inherits.</param>
-    /// <returns>The text, empty without rules.</returns>
+    /// <returns>The text, empty for a list without such rules.</returns>
     private static string RulesOf(FileSecurity access, bool includeExplicit)
     {
+        if (new RawSecurityDescriptor(access.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl is not { } rules)
+            return "no access list";
+
         var text = new StringBuilder();
-        foreach (var rule in new RawSecurityDescriptor(access.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl!)
+        foreach (var rule in rules)
         {
             if (!includeExplicit && !rule.IsInherited)
                 continue;

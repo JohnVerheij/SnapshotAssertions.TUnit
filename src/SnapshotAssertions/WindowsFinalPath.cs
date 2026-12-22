@@ -25,7 +25,8 @@ internal static class WindowsFinalPath
     /// <summary>Room for the longest path on Windows, 32,767 characters, and its terminating null.</summary>
     private const int MaxLength = 32_768;
 
-    /// <summary>Returns the final path of a folder, or <see langword="null"/> when it cannot be opened (it does not exist).</summary>
+    /// <summary>Returns the final path of a folder, or <see langword="null"/> when it cannot be opened (it does not exist) or
+    /// has none that can be used.</summary>
     /// <param name="folder">The folder.</param>
     /// <returns>The final path, without the <c>\\?\</c> prefix: <c>C:\...</c>, or <c>\\server\share\...</c>.</returns>
     internal static string? Of(string folder)
@@ -94,11 +95,14 @@ internal static class WindowsFinalPath
     /// <summary>Removes the <c>\\?\</c> prefix of a final path: <c>\\?\C:\x</c> becomes <c>C:\x</c>, and
     /// <c>\\?\UNC\server\share</c> becomes <c>\\server\share</c>.</summary>
     /// <param name="path">The final path.</param>
-    /// <returns>The path without its prefix.</returns>
-    internal static string WithoutPrefix(string path)
+    /// <returns>The path without its prefix, or <see langword="null"/> when that is not a full path: a folder that a Windows
+    /// container shares with its host can have the final path <c>\\?\ContainerMappedDirectories\...</c>, which opens
+    /// nothing.</returns>
+    internal static string? WithoutPrefix(string path)
     {
         if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
             return @"\\" + path[8..];
-        return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+        var plain = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+        return Path.IsPathFullyQualified(plain) ? plain : null;
     }
 }

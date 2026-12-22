@@ -81,7 +81,7 @@ internal static class InlineSnapshotRewriter
             return Task.FromResult(Remember(site, value, InlineSnapshotResult.Matched(site)));
 
         return ExclusiveFileGate.RunAsync(
-            fullPath, () => RewriteAsync(site, value, options, matched, fullPath, cancellationToken), cancellationToken);
+            fullPath, file => RewriteAsync(site, value, options, matched, file, cancellationToken), cancellationToken);
     }
 
     /// <summary>Returns the result for a call this process reached before with an equal value; refuses a second

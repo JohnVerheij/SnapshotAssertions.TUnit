@@ -126,7 +126,7 @@ public static class DocumentBlockEvaluator
 
         return acceptMode
             ? await AcceptExclusiveAsync(block, fullPath, markers, cancellationToken).ConfigureAwait(false)
-            : await CompareAsync(block, fullPath, markers, write: false, cancellationToken).ConfigureAwait(false);
+            : await CompareAsync(block, fullPath, fullPath, markers, write: false, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -143,24 +143,25 @@ public static class DocumentBlockEvaluator
         string[] block, string fullPath, Markers markers, CancellationToken cancellationToken)
         => ExclusiveFileGate.RunAsync(
             fullPath,
-            () => CompareAsync(block, fullPath, markers, write: true, cancellationToken),
+            file => CompareAsync(block, file, fullPath, markers, write: true, cancellationToken),
             cancellationToken);
 
     /// <summary>Compares the block with the document's, and writes it there when they differ and
     /// <paramref name="write"/> is set.</summary>
     /// <param name="block">The actual block's lines.</param>
-    /// <param name="fullPath">The full path of the document.</param>
+    /// <param name="file">The path to read and write the document at.</param>
+    /// <param name="fullPath">The full path of the document, for the result.</param>
     /// <param name="markers">The begin and end markers.</param>
     /// <param name="write">Whether to write a block that differs (accept mode), which the caller serializes.</param>
     /// <param name="cancellationToken">A token to cancel the evaluation.</param>
     /// <returns>The result.</returns>
     private static async Task<DocumentBlockResult> CompareAsync(
-        string[] block, string fullPath, Markers markers, bool write, CancellationToken cancellationToken)
+        string[] block, string file, string fullPath, Markers markers, bool write, CancellationToken cancellationToken)
     {
         DocumentText document;
         try
         {
-            document = await DocumentText.ReadAsync(fullPath, cancellationToken).ConfigureAwait(false);
+            document = await DocumentText.ReadAsync(file, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -178,7 +179,7 @@ public static class DocumentBlockEvaluator
 
         if (write)
         {
-            await AtomicFile.WriteAsync(fullPath, document.ReplaceBetween(begin, end, block), document.Bytes, cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAsync(file, document.ReplaceBetween(begin, end, block), document.Bytes, cancellationToken).ConfigureAwait(false);
             return DocumentBlockResult.Accepted(fullPath);
         }
 

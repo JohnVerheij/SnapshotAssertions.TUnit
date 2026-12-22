@@ -1136,7 +1136,7 @@ internal sealed class DocumentBlockEvaluatorTests
         var exception = await Assert.That(async () => await DocumentBlockEvaluator.EvaluateAsync("a\n", path, Begin, End, true, cancellationToken))
             .Throws<InvalidDataException>();
 
-        await Assert.That(exception!.Message).Contains(path);
+        await Assert.That(exception!.Message).Contains(ExclusiveFileGate.LockKey(path));
         await Assert.That(exception.Message).Contains("not valid utf-8 text");
     }
 
@@ -1154,7 +1154,7 @@ internal sealed class DocumentBlockEvaluatorTests
             var exception = await Assert.That(async () => await DocumentBlockEvaluator.EvaluateAsync("new\n", path, Begin, End, true, cancellationToken))
                 .Throws<UnauthorizedAccessException>();
 
-            await Assert.That(exception!.Message).Contains($"Access to the file '{path}' failed after repeated attempts");
+            await Assert.That(exception!.Message).Contains($"Access to the file '{ExclusiveFileGate.LockKey(path)}' failed after repeated attempts");
             await Assert.That(await File.ReadAllTextAsync(path, cancellationToken)).IsEqualTo($"{Begin}\nold\n{End}\n");
             await Assert.That(Directory.GetFiles(Path.GetDirectoryName(path)!).Length).IsEqualTo(1);
         }

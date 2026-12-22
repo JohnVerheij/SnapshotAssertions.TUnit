@@ -935,11 +935,12 @@ It is the lock file of [document blocks](#generated-blocks-in-documents) too, so
 in one file wait for each other: an evaluation waits up to about 30 seconds while another process holds it, then throws
 an `IOException`, and it observes the test's cancellation token. The lock is named after the file's path with its
 folder as the system resolves it (through links and junctions; on Windows also short names and substituted drives), so
-one file reached through two folder paths has one lock; two hard links to one file, or one file under two mount
-points, do not, so give the writers one path. The lock folder holds the copies of compiled source files too. On Linux
-and macOS it is `SnapshotAssertions` in the user's cache folder (`$XDG_CACHE_HOME`, else `~/.cache`); on Windows it is
-`SnapshotAssertions` in the user's local application data folder (`%LOCALAPPDATA%`); when none of these passes the
-checks below, it is `SnapshotAssertions-<user>` in the temporary folder. The lock folder is checked before each
+one file reached through two folder paths has one lock, and it is read and written at that path; two hard links to one
+file, or one file under two mount points, have two locks, so give the writers one path. The lock folder holds the copies
+of compiled source files too. On Linux and macOS it is `SnapshotAssertions` in the user's cache folder
+(`$XDG_CACHE_HOME`, else `~/.cache`); on Windows it is `SnapshotAssertions` in the user's local application data folder
+(`%LOCALAPPDATA%`); when none of these passes the checks below, it is `SnapshotAssertions-<user>` in the temporary
+folder. The lock folder is checked before each
 use, so that no other user can read the copies or put a folder of their own in its place. On Linux and macOS:
 
 - each folder on its path, with links followed as the system follows them, must belong to the user running the tests

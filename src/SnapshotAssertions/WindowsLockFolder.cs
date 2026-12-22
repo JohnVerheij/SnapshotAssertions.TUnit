@@ -53,11 +53,13 @@ internal static class WindowsLockFolder
         try
         {
             // The files first, each with rules of its own: when that stops halfway, no file is more open than it was, and the
-            // folder is still not private, so the next check repairs it again. Then the folder, and then the files take its
-            // rules, also one that was added or opened in between.
+            // folder is still not private, so the next check repairs it again. Then the folder, and only once it is private do
+            // the files take its rules, also one that was added or opened in between.
             foreach (var file in directory.EnumerateFiles())
                 SetAccess(file, WindowsReplacementAccess.OwnerOnly());
             setAccess(directory, PrivateAccess(user, withOwner: false));
+            if (!IsPrivate(directory.GetAccessControl(AccessControlSections.Access), user))
+                throw new IOException(notPrivate);
             foreach (var file in directory.EnumerateFiles())
                 InheritOnly(file);
         }
@@ -65,9 +67,6 @@ internal static class WindowsLockFolder
         {
             throw new IOException(notPrivate, exception);
         }
-
-        if (!IsPrivate(directory.GetAccessControl(AccessControlSections.Access), user))
-            throw new IOException(notPrivate);
     }
 
     /// <summary>Creates or checks the lock folder and returns its final path, which passes through no link: a junction above

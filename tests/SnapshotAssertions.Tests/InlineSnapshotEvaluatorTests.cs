@@ -527,7 +527,7 @@ internal sealed class InlineSnapshotEvaluatorTests
     {
         var path = await SourceAsync(Method_("Assert.That(x).M();"), ct);
         using var hold = new SemaphoreSlim(0);
-        var holder = ExclusiveFileGate.RunAsync(Path.GetFullPath(path), async () => { await hold.WaitAsync(ct); return 0; }, ct);
+        var holder = ExclusiveFileGate.RunAsync(Path.GetFullPath(path), async _ => { await hold.WaitAsync(ct); return 0; }, ct);
 
         var first = AcceptAsync("v", path, 5, null, ct);
         var second = AcceptAsync("v", path, 5, null, ct);
@@ -537,6 +537,40 @@ internal sealed class InlineSnapshotEvaluatorTests
 
         await Assert.That(results.All(r => r.Outcome is SnapshotMatchOutcome.Accepted)).IsTrue();
         await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(Method_("Assert.That(x).M(\"v\");"));
+    }
+
+    /// <summary>A linked folder that leads elsewhere by the time an evaluation has the lock: the file the lock is for is
+    /// rewritten, and the one the link leads to now is left alone.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_LinkRedirectedMeanwhile_WritesTheLockedFile(CancellationToken ct)
+    {
+        var source = Method_("Assert.That(x).M(\"old\");");
+        var locked = await SourceAsync(source, ct);
+        var other = await SourceAsync(source, ct);
+        var link = Path.GetDirectoryName(locked) + "-link";
+        await LockKeyTests.LinkFolderAsync(link, Path.GetDirectoryName(locked)!, ct);
+        try
+        {
+            var path = Path.Combine(link, "CallTests.cs");
+            CompiledSourceChecksums.Register(path, CompiledSourceChecksums.Of(await File.ReadAllBytesAsync(path, ct)));
+            using var hold = new SemaphoreSlim(0);
+            var holder = ExclusiveFileGate.RunAsync(locked, async _ => { await hold.WaitAsync(ct); return 0; }, ct);
+            var accept = AcceptAsync("new", path, 5, "\"old\"", ct);
+
+            Directory.Delete(link);
+            await LockKeyTests.LinkFolderAsync(link, Path.GetDirectoryName(other)!, ct);
+            hold.Release();
+            await holder;
+
+            await Assert.That((await accept).Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+            await Assert.That(await File.ReadAllTextAsync(locked, ct)).Contains("M(\"new\")");
+            await Assert.That(await File.ReadAllTextAsync(other, ct)).IsEqualTo(source);
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
     }
 
     /// <summary>The inline writer takes the lock file of the document-block writer, so a process that holds it to write a

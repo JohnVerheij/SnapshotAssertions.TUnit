@@ -692,6 +692,42 @@ internal sealed class AtomicFileTests
         }
     }
 
+    /// <summary>A file without an access list, which lets everyone in, is replaced by one without a list.</summary>
+    /// <param name="rules">The file's access rules.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("D:NO_ACCESS_CONTROL")]
+    [Arguments("D:PNO_ACCESS_CONTROL")]
+    public async Task Write_NoAccessList_Kept(string rules, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            var access = new FileSecurity();
+            access.SetSecurityDescriptorSddlForm(rules, AccessControlSections.Access);
+            new FileInfo(path).SetAccessControl(access);
+            await Assert.That(HasAccessList(path)).IsFalse();
+
+            await AtomicFile.WriteAsync(path, "new"u8.ToArray(), ct);
+
+            await Assert.That(HasAccessList(path)).IsFalse();
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+            await Assert.That(Directory.GetFiles(folder)).Count().IsEqualTo(1);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>A file that another evaluation deletes while its replacement is written gets that replacement with the access
     /// it had.</summary>
     /// <param name="ct">The test's token.</param>
@@ -1413,6 +1449,13 @@ internal sealed class AtomicFileTests
     /// <returns>Its rules.</returns>
     [SupportedOSPlatform("windows")]
     private static FileSecurity ReadRules(string file) => new FileInfo(file).GetAccessControl(AccessControlSections.Access);
+
+    /// <summary>Returns whether a file has an access list, also an empty one.</summary>
+    /// <param name="file">The file.</param>
+    /// <returns><see langword="false"/> for a file without a list, which lets everyone in.</returns>
+    [SupportedOSPlatform("windows")]
+    private static bool HasAccessList(string file)
+        => new RawSecurityDescriptor(ReadRules(file).GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl is not null;
 
     /// <summary>Reads a file's access rules just after another evaluation deleted it.</summary>
     /// <param name="file">The file.</param>

@@ -47,6 +47,46 @@ internal sealed class LockKeyTests
         }
     }
 
+    /// <summary>A linked folder that leads elsewhere by the time an evaluation has the lock: the document the lock is for is
+    /// written, and the one the link leads to now is left alone. The result names the document as it was given.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Accept_LinkRedirectedMeanwhile_WritesTheLockedFile(CancellationToken ct)
+    {
+        const string Before = "<!-- a -->\nold\n<!-- /a -->\n";
+        var root = CreateFolder();
+        var link = Path.Combine(root, "linked");
+        try
+        {
+            var locked = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "checkout")).FullName, "README.md");
+            var other = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "other")).FullName, "README.md");
+            await File.WriteAllTextAsync(locked, Before, ct);
+            await File.WriteAllTextAsync(other, Before, ct);
+            await LinkFolderAsync(link, Path.GetDirectoryName(locked)!, ct);
+            var path = Path.Combine(link, "README.md");
+            using var hold = new SemaphoreSlim(0);
+            var holder = ExclusiveFileGate.RunAsync(locked, async _ => { await hold.WaitAsync(ct); return 0; }, ct);
+            var accept = DocumentBlockEvaluator.EvaluateAsync("new", path, "<!-- a -->", "<!-- /a -->", acceptMode: true, ct);
+
+            Directory.Delete(link);
+            await LinkFolderAsync(link, Path.GetDirectoryName(other)!, ct);
+            hold.Release();
+            await holder;
+            var result = await accept;
+
+            await Assert.That(result.Outcome).IsEqualTo(DocumentBlockOutcome.Accepted);
+            await Assert.That(result.DocumentPath).IsEqualTo(path);
+            await Assert.That(await File.ReadAllTextAsync(locked, ct)).IsEqualTo("<!-- a -->\nnew\n<!-- /a -->\n");
+            await Assert.That(await File.ReadAllTextAsync(other, ct)).IsEqualTo(Before);
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+                Directory.Delete(link);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>A file whose folder does not exist keeps its path as the key, with the part that exists resolved on Linux
     /// and macOS; a path without a folder is its own key.</summary>
     /// <param name="ct">The test's token.</param>
@@ -85,6 +125,7 @@ internal sealed class LockKeyTests
         await Assert.That(WindowsFinalPath.WithoutPrefix(@"\\?\" + plain)).IsEqualTo(plain);
         await Assert.That(WindowsFinalPath.WithoutPrefix(@"\\?\UNC\server\share\repo")).IsEqualTo(@"\\server\share\repo");
         await Assert.That(WindowsFinalPath.WithoutPrefix(plain)).IsEqualTo(plain);
+        await Assert.That(WindowsFinalPath.WithoutPrefix(@"\\?\ContainerMappedDirectories\0A1B")).IsNull();
         await Assert.That(WindowsFinalPath.Of(Path.Combine(Path.GetTempPath(), "absent-" + Guid.NewGuid().ToString("N")))).IsNull();
         await Assert.That(WindowsFinalPath.Of(Path.GetTempPath().TrimEnd('\\'))).IsEqualTo(WindowsFinalPath.Of(Path.GetTempPath()));
         await Assert.That(WindowsFinalPath.Read(WindowsNativeMethods.InvalidHandle)).IsNull();
@@ -133,7 +174,7 @@ internal sealed class LockKeyTests
     /// <param name="target">The folder it points to.</param>
     /// <param name="ct">The test's token.</param>
     /// <returns>A task that completes when the link is made.</returns>
-    private static async Task LinkFolderAsync(string link, string target, CancellationToken ct)
+    internal static async Task LinkFolderAsync(string link, string target, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
         {
