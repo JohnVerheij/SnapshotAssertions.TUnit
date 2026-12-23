@@ -212,9 +212,44 @@ internal static class AtomicFile
         if (OperatingSystem.IsLinux())
             return CopyAccessOnLinuxAsync(path, tempPath, temporary, replaced, cancellationToken);
 
-        if (OperatingSystem.IsMacOS())
-            UnixAccessLists.CopyOnMac(path, temporary);
-        return ReplacementModeAsync(path, tempPath, replaced.Mode, cancellationToken);
+        return OperatingSystem.IsMacOS()
+            ? CopyAccessOnMacAsync(path, tempPath, temporary, replaced.Mode, cancellationToken)
+            : ReplacementModeAsync(path, tempPath, replaced.Mode, cancellationToken);
+    }
+
+    /// <summary>The access of a replacement on macOS, whose access list does not depend on the mode.</summary>
+    /// <param name="path">The replaced file.</param>
+    /// <param name="tempPath">The temporary file.</param>
+    /// <param name="temporary">The temporary file, open.</param>
+    /// <param name="mode">The replaced file's mode.</param>
+    /// <param name="cancellationToken">A token to cancel the read of the groups.</param>
+    /// <returns>The replacement's mode.</returns>
+    /// <exception cref="IOException">The access list cannot be read or set.</exception>
+    [SupportedOSPlatform("macos")]
+    private static Task<UnixFileMode> CopyAccessOnMacAsync(string path, string tempPath, SafeFileHandle temporary, UnixFileMode mode, CancellationToken cancellationToken)
+        => ReplacementModeAsync(path, tempPath, ModeAroundCopy(mode, () => UnixAccessLists.CopyOnMac(path, temporary), () => ModeOf(path)), cancellationToken);
+
+    /// <summary>Copies a file's access list, again as long as the file's mode is another one after it than before: a mode with
+    /// the list of another moment could let in someone whom neither moment did, such as an old mode without the entry that
+    /// kept a user out. Only a mode that changes and changes back during one copy is not seen.</summary>
+    /// <param name="mode">The file's mode before the first copy.</param>
+    /// <param name="copyList">Copies the list.</param>
+    /// <param name="readMode">Reads the mode, or <see langword="null"/> when the file does not exist.</param>
+    /// <returns>The mode that goes with the list. When the file is deleted meanwhile, the list that was copied can be none for
+    /// that reason: the mode is then the owner's part only.</returns>
+    internal static UnixFileMode ModeAroundCopy(UnixFileMode mode, Action copyList, Func<UnixFileMode?> readMode)
+    {
+        while (true)
+        {
+            copyList();
+            if (readMode() is not { } after)
+                return mode & ~(GroupBits | OtherBits);
+
+            if (after == mode)
+                return mode;
+
+            mode = after;
+        }
     }
 
     /// <summary>

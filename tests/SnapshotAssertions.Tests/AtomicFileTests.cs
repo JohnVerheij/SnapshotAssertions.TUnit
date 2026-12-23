@@ -1053,6 +1053,32 @@ internal sealed class AtomicFileTests
         };
     }
 
+    /// <summary>On macOS a file's access list is copied until the file has one mode before and after it, so that both are of
+    /// one moment. The replacement of a file that is deleted meanwhile, whose list can no longer be read, is its owner's
+    /// only.</summary>
+    /// <param name="modes">What each read of the mode after a copy gives, in octal, or <c>gone</c>; it was 644 before the
+    /// first.</param>
+    /// <param name="expected">The mode.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("644", "644")]
+    [Arguments("600 600", "600")]
+    [Arguments("600 644 644", "644")]
+    [Arguments("gone", "600")]
+    [Arguments("640 gone", "600")]
+    public async Task ModeAroundCopy_OfOneMoment(string modes, string expected, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var reads = new Queue<string>(modes.Split(' '));
+        var copies = 0;
+
+        var mode = AtomicFile.ModeAroundCopy(Octal("644"), () => copies++, () => reads.Dequeue() is var read and not "gone" ? Octal(read) : null);
+
+        await Assert.That(OctalText(mode)).IsEqualTo(expected);
+        await Assert.That(reads).IsEmpty();
+        await Assert.That(copies).IsEqualTo(modes.Split(' ').Length);
+    }
+
     /// <summary>On Linux the mode that is read from a file's access list is the one the system gives.</summary>
     /// <param name="mode">The mode to set on the file with the list, in octal, or <see langword="null"/> for none.</param>
     /// <param name="ct">The test's token.</param>
