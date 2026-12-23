@@ -1088,8 +1088,10 @@ internal sealed class AtomicFileTests
     [Test]
     [Arguments(true, 0)]
     [Arguments(true, 3)]
+    [Arguments(true, AtomicFile.MaxAccessRounds)]
     [Arguments(false, 0)]
     [Arguments(false, 3)]
+    [Arguments(false, AtomicFile.MaxAccessRounds)]
     public async Task Access_ThatKeepsChanging_IsNotCopied(bool onLinux, int canceledAt, CancellationToken ct)
     {
         if (onLinux && !OperatingSystem.IsLinux())
@@ -1302,10 +1304,11 @@ internal sealed class AtomicFileTests
     }
 
     /// <summary>A file whose group cannot be read, as another evaluation deleted it, does not count as one of the
-    /// replacement's group, so that its replacement gets the narrowed mode; one in the same folder does.</summary>
+    /// replacement's group, so that its replacement gets the narrowed mode; nor does one whose mode changed since it was
+    /// read, as its group can have changed with it. One in the same folder with those permissions does.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task InOneGroup_FileGone_IsNot(CancellationToken ct)
+    public async Task InOneGroup_FileGoneOrChanged_IsNot(CancellationToken ct)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -1321,9 +1324,14 @@ internal sealed class AtomicFileTests
             await File.WriteAllTextAsync(path, "a", ct);
             await File.WriteAllTextAsync(other, "b", ct);
 
-            await Assert.That(await AtomicFile.InOneGroupAsync(path, other, ct)).IsTrue();
-            await Assert.That(await AtomicFile.InOneGroupAsync(Path.Combine(folder, "absent.txt"), other, ct)).IsFalse();
-            await Assert.That(await AtomicFile.InOneGroupAsync(Path.Combine(folder, "absent", "a.txt"), other, ct)).IsFalse();
+            File.SetUnixFileMode(path, Octal("640"));
+
+            await Assert.That(await AtomicFile.InOneGroupAsync(path, other, Octal("640"), ct)).IsTrue();
+            await Assert.That(await AtomicFile.InOneGroupAsync(path, other, Octal("660"), ct)).IsFalse();
+            File.SetUnixFileMode(path, Octal("640") | UnixFileMode.SetUser);
+            await Assert.That(await AtomicFile.InOneGroupAsync(path, other, Octal("640"), ct)).IsTrue();
+            await Assert.That(await AtomicFile.InOneGroupAsync(Path.Combine(folder, "absent.txt"), other, Octal("640"), ct)).IsFalse();
+            await Assert.That(await AtomicFile.InOneGroupAsync(Path.Combine(folder, "absent", "a.txt"), other, Octal("640"), ct)).IsFalse();
         }
         finally
         {

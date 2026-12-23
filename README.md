@@ -921,13 +921,14 @@ the source file did not let in when its access was last copied:
   list, or none when the source file has none, so that the entries a folder passes on to a new file (a default access
   list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the source file's mode
   before it replaces the file. On Linux the list is closed until then: it lets no one in before the mode makes it an
-  exact copy;
+  exact copy. On macOS an inherited entry holds from the creation of the file until its access list is replaced, an
+  instant later: a user it lets in could open the file then, and keep it open;
 - when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
   both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
   cannot be copied, as in a rootless container that has no number for a user in the list;
 - the access is copied again just before each attempt to replace the source file (another process can block one for a
-  moment), so a change of it meanwhile is kept; only a change in the very instant of that copy or of the replacement is
-  not;
+  moment), so a change of it meanwhile is kept; only a change during that copy, or between it and the replacement (which
+  is when the content of the source file is checked once more), is not;
 - on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
   not as the root user in a container, or that user can lose access to them.
 

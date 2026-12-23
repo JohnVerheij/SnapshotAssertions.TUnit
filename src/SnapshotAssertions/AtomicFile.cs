@@ -23,13 +23,15 @@ namespace SnapshotAssertions;
 /// is written to it. On Linux and macOS it is created for its user only; before anything is written to it, it gets the
 /// replaced file's access list (<see cref="UnixAccessLists"/>), or none for a file without one, so that entries the
 /// folder passes on to a new file let no one in; and it gets the replaced file's mode before it replaces it. On Linux
-/// the list is closed until then (<see cref="UnixAccessLists.ClosedOnLinux"/>). A replacement in another group gets less
-/// where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list cannot be copied
-/// is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before each attempt to
-/// replace the file, so that a change of it meanwhile is kept; only a change in the instant of that copy or between it and
-/// the replace is not. A file that does not exist yet, or that another evaluation deletes before its access is read, gets
-/// the defaults of the folder and the process, as any new file does. For a link, the replaced file is the file it leads
-/// to; the link itself becomes a file.
+/// the list is closed until then (<see cref="UnixAccessLists.ClosedOnLinux"/>). On macOS an entry that the folder passes
+/// on holds from the creation until the list is replaced: whom it lets in could open the file in that instant, and keep
+/// it open. A replacement in another group gets less where the group makes a difference
+/// (<see cref="ReplacementModeAsync"/>), and one whose access list cannot be copied is its user's only
+/// (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before each attempt to replace the file, so
+/// that a change of it meanwhile is kept; only a change during that copy, or between it and the replace, is not. A file
+/// that does not exist yet, or that another evaluation deletes before its access is read, gets the defaults of the folder
+/// and the process, as any new file does; one that is deleted later gets the access that was read. For a link, the
+/// replaced file is the file it leads to; the link itself becomes a file.
 /// </para>
 /// </summary>
 internal static class AtomicFile
@@ -48,7 +50,8 @@ internal static class AtomicFile
     private static readonly CompositeFormat ChangedMeanwhile = CompositeFormat.Parse("The file '{0}' changed while accept mode was writing it, as when an editor saves it: nothing was written. Build and run the tests again.");
 
     /// <summary>How often the access of a file is read at most until two reads agree. Two or three times is enough when it
-    /// changes once meanwhile; a file whose access is another one each time is not replaced.</summary>
+    /// changes once meanwhile; a file whose access is another one each time is not replaced. Just before the replacement
+    /// that is a failure like any other there, so it is tried again (<see cref="MoveIntoPlaceAsync"/>).</summary>
     internal const int MaxAccessRounds = 100;
 
     /// <summary>The mode a temporary file that replaces a file has until it is written: its user's only.</summary>
@@ -269,6 +272,7 @@ internal static class AtomicFile
             mode = after;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         throw Changed(path);
     }
 
@@ -292,7 +296,7 @@ internal static class AtomicFile
     internal static async Task<UnixFileMode> CopyAccessOnLinuxAsync(string path, string tempPath, SafeFileHandle temporary, UnixAccess replaced, CancellationToken cancellationToken)
     {
         if (replaced is { ListRead: true, List: { } list }
-            && await InOneGroupAsync(path, tempPath, cancellationToken).ConfigureAwait(false)
+            && await InOneGroupAsync(path, tempPath, replaced.Mode, cancellationToken).ConfigureAwait(false)
             && UnixAccessLists.TryWriteOnLinux(temporary, UnixAccessLists.ClosedOnLinux(list)))
         {
             return replaced.Mode;
@@ -403,6 +407,7 @@ internal static class AtomicFile
             before = now;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         throw Changed(path);
     }
 
@@ -434,22 +439,25 @@ internal static class AtomicFile
     private static async Task<UnixFileMode> ReplacementModeAsync(string path, string tempPath, UnixFileMode mode, CancellationToken cancellationToken)
     {
         var narrowed = NarrowedMode(mode);
-        return narrowed == mode || await InOneGroupAsync(path, tempPath, cancellationToken).ConfigureAwait(false) ? mode : narrowed;
+        return narrowed == mode || await InOneGroupAsync(path, tempPath, mode, cancellationToken).ConfigureAwait(false) ? mode : narrowed;
     }
 
     /// <summary>Returns whether a file, or the file a link leads to, belongs to the same group as its replacement. Not when
-    /// that cannot be told: the file was deleted meanwhile, or this process may not open it.</summary>
+    /// that cannot be told: the file was deleted meanwhile, or this process may not open it. Nor when its mode, which the
+    /// system gives together with its group, is another one than was read before: the permissions of that mode could be
+    /// those of another group.</summary>
     /// <param name="path">The replaced file.</param>
     /// <param name="tempPath">The replacement.</param>
+    /// <param name="mode">The replaced file's permissions, as read before.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns><see langword="true"/> when both belong to one group.</returns>
     [UnsupportedOSPlatform("windows")]
-    internal static async Task<bool> InOneGroupAsync(string path, string tempPath, CancellationToken cancellationToken)
+    internal static async Task<bool> InOneGroupAsync(string path, string tempPath, UnixFileMode mode, CancellationToken cancellationToken)
     {
         try
         {
             var entries = await ExclusiveFileGate.ReadEntriesAsync([TargetOf(path), tempPath], cancellationToken).ConfigureAwait(false);
-            return entries[0].Gid == entries[1].Gid;
+            return entries[0].Gid == entries[1].Gid && (entries[0].Mode & PermissionBits) == mode;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
