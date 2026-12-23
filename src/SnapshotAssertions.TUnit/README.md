@@ -39,17 +39,32 @@ public async Task Public_api_surface_matches_baseline()
 
 The baseline is read from `Snapshots/{TestClassName}.{TestMethodName}.expected.txt` in the test output directory, where the build copies it from the project's `Snapshots/` folder. On mismatch, `*.actual.txt` is written next to it and the assertion failure includes both paths plus a line-based diff, and a `Project baseline:` line with the baseline's path in the project's `Snapshots/` folder.
 
+Line endings are not compared by default *(v0.12.0+)*: CRLF, LF and CR are the same line break, and accept mode writes LF. Where the line endings are the contract, pass `SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal }`.
+
+## Inline snapshots
+
+For a short text, the expected value can stay in the test itself *(v0.12.0+)*:
+
+```csharp
+[Test]
+public async Task Summary_of_a_shipped_order()
+{
+    await Assert.That(OrderSummary.For(order)).MatchesInlineSnapshot("Order(id=42 status=Shipped | items=3 total=19.90)");
+}
+```
+
+Write `MatchesInlineSnapshot()` without an argument and run the test once with `SNAPSHOT_ACCEPT=1` (under the same CI guard as baselines): accept mode writes the value into the call's string literal in the test source, and later rewrites it in place when the value changes. A one-line value becomes a regular literal (a raw `"""` literal when it holds a quote or backslash), several lines a raw literal indented under the call (a final line break is an empty last line), and a value with characters an editor could change or hide (trailing white space, control and format characters) one escaped literal. Line endings are not compared, so a test file checked out with CRLF matches. `.WithScrubber(...)` and `.WithOptions(...)` work as for `MatchesSnapshot()`, except that options with `LineEndingMode = Ordinal` are refused. Accept mode rewrites only a missing argument, `null` or a string literal, and throws an `InvalidOperationException` for what it cannot do safely: an interpolated or concatenated string or a constant, a file changed since the build, two calls on one line with the same value, one call reached with two different values, or a call that the run of another target framework gave a different value. [Full details on GitHub.](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#inline-snapshots)
+
 ## Existing golden files
 
 A baseline is the plain expected text and nothing else: no header, no metadata, no storage format of its own. Golden files a suite already keeps work as they are, at any path and with any extension:
 
 ```csharp
 await Assert.That(actual).MatchesSnapshotFile(
-    Path.Combine(RepoRoot, "tests", "fixtures", "insert-line.golden.txt"),
-    SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.NormalizeToLF });
+    Path.Combine(RepoRoot, "tests", "fixtures", "insert-line.golden.txt"));
 ```
 
-Pass an absolute path (a relative one resolves against the current working directory). These options turn CRLF and CR line endings into LF and then compare everything else character for character; a byte-order mark is never compared. The file must be UTF-8 or start with a byte-order mark. `SNAPSHOT_ACCEPT=1` rewrites a file that does not match in place, with the normalized content, and a mismatch writes `insert-line.golden.actual.txt` next to it. See [Using existing golden files](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#using-existing-golden-files) for the full mapping from a hand-rolled golden helper.
+Pass an absolute path (a relative one resolves against the current working directory). The default options turn CRLF and CR line endings into LF and then compare everything else character for character; a byte-order mark is never compared. The file must be UTF-8 or start with a byte-order mark. `SNAPSHOT_ACCEPT=1` rewrites a file that does not match in place, with the normalized content, and a mismatch writes `insert-line.golden.actual.txt` next to it. See [Using existing golden files](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#using-existing-golden-files) for the full mapping from a hand-rolled golden helper.
 
 ## Accept-changes workflow
 
@@ -57,9 +72,9 @@ Three modes, in order of preference:
 
 1. **IDE diff-and-merge.** Compare the `.actual.txt` file with the baseline in your IDE (Rider and VS Code compare two selected files) and merge the change into the project's `Snapshots/` folder.
 2. **Manual `cp`.** From the test project folder: `cp bin/Debug/net10.0/Snapshots/MyTest.actual.txt Snapshots/MyTest.expected.txt`.
-3. **Bulk accept.** `SNAPSHOT_ACCEPT=1 dotnet test` (PowerShell: `$env:SNAPSHOT_ACCEPT = '1'; dotnet test; Remove-Item Env:SNAPSHOT_ACCEPT`). Accept mode is refused while `CI` or `TF_BUILD` (Azure Pipelines) is `1`, `true` or `yes`, so a slipped pipeline setting does not accept silently; a step that regenerates baselines on purpose sets `SNAPSHOT_ACCEPT_IN_CI=1`.
+3. **Bulk accept.** `SNAPSHOT_ACCEPT=1 dotnet test` (PowerShell: `$env:SNAPSHOT_ACCEPT = '1'; dotnet test; Remove-Item Env:SNAPSHOT_ACCEPT`). It also writes inline snapshots and document blocks that differ. Accept mode is refused while `CI` or `TF_BUILD` (Azure Pipelines) is `1`, `true` or `yes`, so a slipped pipeline setting does not accept silently; a step that regenerates baselines on purpose sets `SNAPSHOT_ACCEPT_IN_CI=1`.
 
-Bulk accept writes default-named and `.WithName(...)` baselines straight into the **source** `Snapshots/` folder of the test project, so the committed baseline updates in place even under `dotnet test --no-build`. The build targets record the project directory (the runtime option `SnapshotAssertions.ProjectDirectory`), so this also works with `UseArtifactsOutput`, `dotnet test -o`, a custom `OutputPath`, and F# and Visual Basic projects. If the option is missing, accept falls back to the nearest `*.csproj`, `*.fsproj` or `*.vbproj` above the test binary.
+Bulk accept writes default-named and `.WithName(...)` baselines straight into the **source** `Snapshots/` folder of the test project, so the committed baseline updates in place even under `dotnet test --no-build`. *(v0.12.0+)* The copy in the test output directory is written too, so the next `dotnet test --no-build` passes. The copy is not written without the build targets of the package, with `SnapshotAssertionsAutoIncludeSnapshots` set to `false`, when the recorded project folder does not exist, or when the copy cannot be replaced (a read-only file on Windows, or a file that another program has open). The test still passes then: solve the cause, and build before the next run with `--no-build`. The build targets record the project directory (the runtime option `SnapshotAssertions.ProjectDirectory`), so this also works with `UseArtifactsOutput`, `dotnet test -o`, a custom `OutputPath`, and F# and Visual Basic projects. If the option is missing, accept falls back to the nearest `*.csproj`, `*.fsproj` or `*.vbproj` above the test binary.
 
 Pipelines leave `SNAPSHOT_ACCEPT` unset, so mismatches fail the build; a step that regenerates baselines on purpose is shown in the [full README](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#accept-changes-workflow).
 
@@ -124,13 +139,18 @@ await Assert.That(text)
     .MatchesSnapshot()
     .WithScrubber(Scrubbers.IndexedPattern(@"\bticket-\d+\b", "ticket"));
 
+// The number after each name and '=' (v0.12.0+): "gc0=3 gc1=12" becomes "gc0=<count> gc1=<count>"
+await Assert.That(heartbeat)
+    .MatchesSnapshot()
+    .WithScrubber(Scrubbers.NamedNumbers(["gc0", "gc1", "gc2"], "count"));
+
 // Assemble a reusable bundle once; pass as a single scrubber (v0.3.0+)
 private static readonly SnapshotScrubber FixturesScrubber = Scrubbers.Combine(
     Scrubbers.Common,
     Scrubbers.Pattern(@"\brequest-id=[a-f0-9-]+", "request-id=<scrubbed>"));
 ```
 
-The built-in indexed scrubbers emit `<kind:N>` tokens where N is assigned by first-occurrence order per kind. The same value at every site keeps the same N. `Scrubbers.Pattern(...)` overloads emit a literal token (no indexing); `Scrubbers.IndexedPattern(...)` (v0.5.0+) is the indexed counterpart for custom regex, so recurring matched values keep a shared `<kind:N>` index. `Scrubbers.Combine(...)` (v0.3.0+) wraps an array of scrubbers into a single composite so a reused bundle does not have to be re-chained on every assertion. `Scrubbers.Common` (v0.4.0+) is the extended curated chain: `Guid` + `GuidN` + `Iso8601Timestamp` + `UnixEpochMillis` + `ElapsedMs`. Reach for `Common` first; fall back to `Default` for the v0.3.0-and-earlier three-pattern chain only when an existing baseline depends on it.
+The built-in indexed scrubbers emit `<kind:N>` tokens where N is assigned by first-occurrence order per kind. The same value at every site keeps the same N. `Scrubbers.Pattern(...)` overloads emit a literal token (no indexing); `Scrubbers.IndexedPattern(...)` (v0.5.0+) is the indexed counterpart for custom regex, so recurring matched values keep a shared `<kind:N>` index. `Scrubbers.NamedNumbers(names, kind)` (v0.12.0+) replaces the number after each of the names and an equals sign with one flat `<kind>` token and keeps a unit after it (`uptime=12s` becomes `uptime=<seconds>s`); a number is an optional minus sign, digits and an optional fraction after a decimal point. `Scrubbers.Combine(...)` (v0.3.0+) wraps an array of scrubbers into a single composite so a reused bundle does not have to be re-chained on every assertion. `Scrubbers.Common` (v0.4.0+) is the extended curated chain: `Guid` + `GuidN` + `Iso8601Timestamp` + `UnixEpochMillis` + `ElapsedMs`. Reach for `Common` first; fall back to `Default` for the v0.3.0-and-earlier three-pattern chain only when an existing baseline depends on it.
 
 [Full Scrubbers reference, custom-scrubber recipe, and design notes on GitHub.](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#scrubbers-volatile-value-handling)
 

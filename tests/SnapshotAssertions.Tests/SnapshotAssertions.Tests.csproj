@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- The PDB embedded in this assembly, not a file next to it: the inline snapshot tests read the compiled checksums
+         of this project's sources from it, as accept mode does for a test project with DebugType embedded. -->
+    <DebugType>embedded</DebugType>
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <RootNamespace>SnapshotAssertions.Tests</RootNamespace>
     <AssemblyName>SnapshotAssertions.Tests</AssemblyName>

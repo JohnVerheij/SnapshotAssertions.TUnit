@@ -44,6 +44,65 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
     }
 
+    /// <summary>The token can be passed positionally after the options (the short form; 0.11.0 refused it with
+    /// CS1503), and a canceled token cancels before any file is touched.</summary>
+    [Test]
+    public async Task PositionalToken_BindsTheShortForm(CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync("hello\n", expectedContent: "hello\n", cancellationToken).ConfigureAwait(false);
+
+        var result = await SnapshotEvaluator.EvaluateAsync("hello\n", paths, SnapshotOptions.Default, cancellationToken).ConfigureAwait(false);
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync().ConfigureAwait(false);
+        await Assert.That(async () => await SnapshotEvaluator.EvaluateAsync("other\n", paths, SnapshotOptions.Default, canceled.Token).ConfigureAwait(false))
+            .Throws<OperationCanceledException>();
+        await Assert.That(File.Exists(paths.ActualFilePath)).IsFalse();
+    }
+
+    /// <summary>By default line breaks are normalized: a CRLF baseline (a checkout with other line endings) matches LF
+    /// content, and a mixed one does too.</summary>
+    [Test]
+    [Arguments("a\r\nb\r\n")]
+    [Arguments("a\r\nb\n")]
+    [Arguments("a\rb\r")]
+    public async Task DefaultOptions_BaselineWithOtherLineEndings_Matches(string baseline, CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync("a\nb\n", expectedContent: baseline, cancellationToken).ConfigureAwait(false);
+
+        var result = await SnapshotEvaluator.EvaluateAsync("a\nb\n", paths, SnapshotOptions.Default, false, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+    }
+
+    /// <summary>By default accept mode writes LF line breaks, whatever the content had.</summary>
+    [Test]
+    public async Task DefaultOptions_Accept_WritesLf(CancellationToken cancellationToken)
+    {
+        var dir = CreateTempDirectory();
+        var paths = new SnapshotPaths(Path.Combine(dir, "lf.expected.txt"), Path.Combine(dir, "lf.actual.txt"));
+
+        var result = await SnapshotEvaluator.EvaluateAsync("a\r\nb\r\n", paths, SnapshotOptions.Default, true, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(result.IsPass).IsTrue();
+        await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken).ConfigureAwait(false)).IsEqualTo("a\nb\n");
+    }
+
+    /// <summary>Under <see cref="SnapshotLineEndingMode.Ordinal"/> the line endings still count: CRLF content does not
+    /// match an LF baseline, and the actual file keeps the CRLF line breaks.</summary>
+    [Test]
+    public async Task OrdinalOptions_CrlfVersusLf_MismatchesAndWritesCrlf(CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync("a\r\nb\r\n", expectedContent: "a\nb\n", cancellationToken).ConfigureAwait(false);
+        var ordinal = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal };
+
+        var result = await SnapshotEvaluator.EvaluateAsync("a\r\nb\r\n", paths, ordinal, false, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Mismatched);
+        await Assert.That(await File.ReadAllTextAsync(paths.ActualFilePath, cancellationToken).ConfigureAwait(false)).IsEqualTo("a\r\nb\r\n");
+    }
+
     /// <summary>Mismatched content produces a Mismatched outcome with the actual file
     /// written and a non-empty diff.</summary>
     [Test]
@@ -75,6 +134,22 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.NoBaseline);
         await Assert.That(result.IsPass).IsFalse();
         await Assert.That(File.Exists(paths.ActualFilePath)).IsTrue();
+    }
+
+    /// <summary>Content with a lone surrogate cannot be written as UTF-8: accept mode refuses it with an
+    /// <see cref="System.Text.EncoderFallbackException"/> rather than write U+FFFD in its place, the baseline keeps its
+    /// bytes, and no temporary file is left.</summary>
+    [Test]
+    public async Task AcceptMode_LoneSurrogate_Refused(CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync(actualContent: "a\uD800b\n", expectedContent: "hello\n", cancellationToken).ConfigureAwait(false);
+        var before = await File.ReadAllBytesAsync(paths.ExpectedFilePath, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(async () => await SnapshotEvaluator.EvaluateAsync("a\uD800b\n", paths, SnapshotOptions.Default,
+            acceptModeOverride: true, cancellationToken: cancellationToken).ConfigureAwait(false)).Throws<System.Text.EncoderFallbackException>();
+
+        await Assert.That(await File.ReadAllBytesAsync(paths.ExpectedFilePath, cancellationToken).ConfigureAwait(false)).IsEquivalentTo(before);
+        await Assert.That(Directory.GetFiles(Path.GetDirectoryName(paths.ExpectedFilePath)!, "*.tmp")).IsEmpty();
     }
 
     /// <summary>Accept-mode + mismatch: actual content is written over the expected file and

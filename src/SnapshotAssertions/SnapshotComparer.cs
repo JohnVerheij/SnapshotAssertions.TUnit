@@ -22,8 +22,8 @@ public static class SnapshotComparer
     /// </summary>
     /// <param name="actual">The actual content produced by the test.</param>
     /// <param name="expected">The expected baseline content.</param>
-    /// <param name="options">The comparison options. Required (use <see cref="SnapshotOptions.Default"/>
-    /// for strict-default semantics).</param>
+    /// <param name="options">The comparison options. Required (<see cref="SnapshotOptions.Default"/> for the
+    /// defaults).</param>
     /// <returns><see langword="true"/> if the two strings are considered equal.</returns>
     /// <exception cref="ArgumentNullException">A required argument is <see langword="null"/>.</exception>
     public static bool AreEqual(string actual, string expected, SnapshotOptions options)

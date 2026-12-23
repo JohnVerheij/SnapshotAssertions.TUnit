@@ -4,10 +4,10 @@ namespace Smoke.Consumer;
 /// Pins what the packed build targets record for accept mode: the runtime host configuration option
 /// <c>SnapshotAssertions.ProjectDirectory</c>. The smoke project writes its build output outside its own
 /// folder (see its <c>OutputPath</c>), the layout where the old walk-up from the output directory could not find
-/// the project. Accept mode itself cannot run here: it needs <c>SNAPSHOT_ACCEPT</c> in the process environment
-/// (not settable without leaking into parallel tests) and is refused when <c>CI</c> is set, so this test
-/// asserts the option the accept path reads, in the managed run and in the Native AOT run alike, and the failure
-/// message line that names the baseline in the project's <c>Snapshots/</c> folder.
+/// the project. Accept mode needs <c>SNAPSHOT_ACCEPT</c> in the process environment (not settable without leaking into
+/// parallel tests), so <see cref="AcceptModeSmokeTests"/> runs it in processes of its own; the tests here assert the option
+/// the accept path reads, in the managed run and in the Native AOT run alike, and the failure message line that names the
+/// baseline in the project's <c>Snapshots/</c> folder.
 /// </summary>
 [Category("ConsumerSurface")]
 [Timeout(15_000)]
@@ -17,7 +17,8 @@ internal sealed class ProjectDirectorySmokeTests
     /// <see cref="AppContext.GetData(string)"/>.</summary>
     private const string ProjectDirectoryKey = "SnapshotAssertions.ProjectDirectory";
 
-    /// <summary>The build targets record the consuming project's directory, which holds the project file.</summary>
+    /// <summary>The build targets record the consuming project's directory, which holds the project file, and that they make the
+    /// build copy the baselines.</summary>
     [Test]
     public async Task BuildTargets_RecordTheProjectDirectory(CancellationToken cancellationToken)
     {
@@ -27,6 +28,7 @@ internal sealed class ProjectDirectorySmokeTests
         await Assert.That(projectDirectory).IsNotNull();
         await Assert.That(Directory.Exists(projectDirectory)).IsTrue();
         await Assert.That(File.Exists(Path.Combine(projectDirectory!, "SnapshotAssertions.TUnit.SmokeTest.csproj"))).IsTrue();
+        await Assert.That(AppContext.TryGetSwitch("SnapshotAssertions.CopiesBaselines", out var copies) && copies).IsTrue();
     }
 
     /// <summary>The build output is outside the recorded project directory, so the option is what lets accept

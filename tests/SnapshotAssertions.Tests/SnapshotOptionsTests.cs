@@ -6,7 +6,7 @@ using SnapshotAssertions;
 namespace SnapshotAssertions.Tests;
 
 /// <summary>
-/// Pins the strict-default behavior of <see cref="SnapshotOptions"/> and the
+/// Pins the defaults of <see cref="SnapshotOptions"/> and the
 /// <see cref="SnapshotOptions.NormalizedLineEndings"/> preset. Both are part of the
 /// stable surface; tests fail if either drifts.
 /// </summary>
@@ -14,17 +14,33 @@ namespace SnapshotAssertions.Tests;
 [Timeout(5_000)]
 internal sealed class SnapshotOptionsTests
 {
-    /// <summary>The strict-default options preserve everything as-is.</summary>
+    /// <summary>The default options normalize line breaks to LF and compare everything else as it is, apart from a
+    /// leading byte-order mark.</summary>
     [Test]
-    public async Task DefaultOptionsAreStrict(CancellationToken cancellationToken)
+    public async Task DefaultOptions_NormalizeLineEndings_CompareTheRest(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var options = SnapshotOptions.Default;
 
-        await Assert.That(options.LineEndingMode).IsEqualTo(SnapshotLineEndingMode.Ordinal);
+        await Assert.That(options.LineEndingMode).IsEqualTo(SnapshotLineEndingMode.NormalizeToLF);
         await Assert.That(options.BomHandling).IsEqualTo(SnapshotBomHandling.StripBom);
         await Assert.That(options.TrailingWhitespace).IsEqualTo(SnapshotTrailingWhitespace.Preserve);
         await Assert.That(options.TrailingNewline).IsEqualTo(SnapshotTrailingNewline.Required);
+    }
+
+    /// <summary>Options built without setting <see cref="SnapshotOptions.LineEndingMode"/> start from the same default,
+    /// while the enum's own default value stays <see cref="SnapshotLineEndingMode.Ordinal"/>.</summary>
+    [Test]
+    public async Task OptionsWithoutLineEndingMode_NormalizeToLf_EnumDefaultStaysOrdinal(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var built = new SnapshotOptions { TrailingNewline = SnapshotTrailingNewline.Optional };
+        var copied = SnapshotOptions.Default with { TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine };
+        SnapshotLineEndingMode enumDefault = default;
+
+        await Assert.That(built.LineEndingMode).IsEqualTo(SnapshotLineEndingMode.NormalizeToLF);
+        await Assert.That(copied.LineEndingMode).IsEqualTo(SnapshotLineEndingMode.NormalizeToLF);
+        await Assert.That(enumDefault).IsEqualTo(SnapshotLineEndingMode.Ordinal);
     }
 
     /// <summary>The <see cref="SnapshotOptions.NormalizedLineEndings"/> preset normalizes to LF and ignores the final

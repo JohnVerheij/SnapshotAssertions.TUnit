@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -200,6 +201,45 @@ public static partial class Scrubbers
         return new IndexedPatternScrubber(compiled, kind);
     }
 
+    /// <summary>
+    /// Replaces the number after each of <paramref name="names"/> and an equals sign with the token
+    /// <c>&lt;kind&gt;</c>, keeping the name and the equals sign: with the names <c>gc0</c> and <c>gc1</c> and the kind
+    /// <c>count</c>, <c>gc0=3 gc1=12</c> becomes <c>gc0=&lt;count&gt; gc1=&lt;count&gt;</c>. A number is an optional
+    /// minus sign, ASCII digits and an optional fraction after a decimal point (<c>12</c>, <c>-3</c>, <c>12.5</c>); what
+    /// follows it, such as a unit (<c>12s</c>, <c>4096B</c>), stays, and so does a decimal comma or an exponent
+    /// (<c>x=12,5</c> becomes <c>x=&lt;kind&gt;,5</c>). There is no white space around the equals sign. Every match
+    /// becomes the same token, without an index; use <see cref="IndexedPattern(string, string)"/> for values that
+    /// must stay correlated.
+    /// </summary>
+    /// <param name="names">The names, matched ordinally. A name may hold a space or a dot. A name that starts with a
+    /// letter, digit or underscore does not match right after one (<c>Gen0</c> does not match in <c>XGen0=</c>).</param>
+    /// <param name="kind">The word inside the token, such as <c>count</c> or <c>bytes</c>.</param>
+    /// <returns>A scrubber.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="names"/>, an element of it, or <paramref name="kind"/> is
+    /// <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="names"/> is empty; a name is empty or holds <c>=</c> or a line
+    /// break; or <paramref name="kind"/> is empty or holds <c>&lt;</c>, <c>&gt;</c> or a line break.</exception>
+    public static SnapshotScrubber NamedNumbers(IEnumerable<string> names, string kind)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(kind);
+        var copy = new List<string>();
+        foreach (var name in names)
+        {
+            if (name is null)
+                throw new ArgumentNullException(nameof(names), "A name must not be null.");
+            if (name.Length is 0 || name.AsSpan().IndexOfAny("=\r\n") >= 0)
+                throw new ArgumentException("A name must not be empty or hold '=' or a line break.", nameof(names));
+            copy.Add(name);
+        }
+
+        if (copy.Count is 0)
+            throw new ArgumentException("At least one name is required.", nameof(names));
+        if (kind.Length is 0 || kind.AsSpan().IndexOfAny("<>\r\n") >= 0)
+            throw new ArgumentException("The kind must not be empty or hold '<', '>' or a line break.", nameof(kind));
+        return new NamedNumbersScrubber(copy, kind);
+    }
+
     private sealed partial class GuidScrubber : SnapshotScrubber
     {
         internal static readonly Regex GuidPattern = GuidRegex();
@@ -385,6 +425,37 @@ public static partial class Scrubbers
                 return string.Create(CultureInfo.InvariantCulture, $"<{_kind}:{idx}>");
             });
         }
+    }
+
+    private sealed partial class NamedNumbersScrubber : SnapshotScrubber
+    {
+        private readonly Regex _pattern;
+        private readonly string _token;
+
+        public NamedNumbersScrubber(List<string> names, string kind)
+        {
+            // Longest name first, so that a name that ends another one ("heap" in "GC heap") never wins over it at the
+            // same position. A word boundary only before a name that starts with a word character, decided by the
+            // same \w the boundary uses.
+            names.Sort(static (a, b) => b.Length != a.Length ? b.Length.CompareTo(a.Length) : string.CompareOrdinal(a, b));
+            var alternatives = new string[names.Count];
+            for (var i = 0; i < names.Count; i++)
+                alternatives[i] = (WordStartRegex().IsMatch(names[i]) ? @"\b" : string.Empty) + Regex.Escape(names[i]);
+            _pattern = new Regex(
+                "(" + string.Join('|', alternatives) + @")=-?[0-9]+(?:\.[0-9]+)?",
+                RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+            _token = "=<" + kind + ">";
+        }
+
+        public override string Apply(string input, SnapshotScrubberState state)
+        {
+            ArgumentNullException.ThrowIfNull(input);
+            ArgumentNullException.ThrowIfNull(state);
+            return _pattern.Replace(input, m => m.Groups[1].Value + _token);
+        }
+
+        [GeneratedRegex(@"^\w", RegexOptions.NonBacktracking | RegexOptions.CultureInvariant)]
+        private static partial Regex WordStartRegex();
     }
 
     private sealed class ChainScrubber : SnapshotScrubber

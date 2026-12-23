@@ -32,6 +32,7 @@ A TUnit-native fluent text-snapshot assertion library built on TUnit's `[Asserti
   - [Source-generated entry](#source-generated-entry)
   - [Chain methods](#chain-methods)
   - [Shorthand entry-point extensions](#shorthand-entry-point-extensions)
+  - [Inline snapshot entry](#inline-snapshot-entry)
 - [Comparison options](#comparison-options)
   - [`SnapshotLineEndingMode`](#snapshotlineendingmode)
   - [`SnapshotBomHandling`](#snapshotbomhandling)
@@ -44,12 +45,21 @@ A TUnit-native fluent text-snapshot assertion library built on TUnit's `[Asserti
   - [Indexed-token format and recurring-value handling](#indexed-token-format-and-recurring-value-handling)
   - [`Scrubbers.Pattern` for custom regex matches](#scrubberspattern-for-custom-regex-matches)
     - [`Scrubbers.IndexedPattern` when correlation matters](#scrubbersindexedpattern-when-correlation-matters)
+  - [`Scrubbers.NamedNumbers` for `name=number` values](#scrubbersnamednumbers-for-namenumber-values)
   - [Composing multiple scrubbers](#composing-multiple-scrubbers)
   - [Custom scrubbers](#custom-scrubbers)
 - [Failure diagnostics](#failure-diagnostics)
   - [Mismatched baseline](#mismatched-baseline)
   - [No baseline](#no-baseline)
+  - [Inline snapshot without an expected value](#inline-snapshot-without-an-expected-value)
+  - [Mismatched inline snapshot](#mismatched-inline-snapshot)
 - [Accept-changes workflow](#accept-changes-workflow)
+- [Inline snapshots](#inline-snapshots)
+  - [When to use an inline snapshot](#when-to-use-an-inline-snapshot)
+  - [Writing and accepting an inline snapshot](#writing-and-accepting-an-inline-snapshot)
+  - [The literal accept mode writes](#the-literal-accept-mode-writes)
+  - [What accept mode refuses](#what-accept-mode-refuses)
+  - [Inline snapshot limitations](#inline-snapshot-limitations)
 - [Generated blocks in documents](#generated-blocks-in-documents)
 - [Cookbook: common patterns](#cookbook-common-patterns)
   - [Snapshotting serialized/binary formats via a canonical renderer](#snapshotting-serializedbinary-formats-via-a-canonical-renderer)
@@ -77,6 +87,8 @@ For TUnit projects with API-surface snapshot tests (`PublicApiGenerator` -> comm
 
 A baseline is the plain expected text and nothing else: no header, no metadata, no storage format of its own. By default it lives in `Snapshots/{TestClassName}.{TestMethodName}.expected.txt`, and with `MatchesSnapshotFile(path)` it is any file you choose, so existing golden files work as they are: see [Using existing golden files](#using-existing-golden-files).
 
+A short expected text can stay in the test itself: `MatchesInlineSnapshot("...")` compares with a string literal in the call, and accept mode writes the literal there. See [Inline snapshots](#inline-snapshots).
+
 ## Install
 
 ```bash
@@ -91,8 +103,8 @@ This repo ships **two** NuGet packages:
 
 | Package | Purpose | Depends on |
 |---|---|---|
-| [`SnapshotAssertions`](https://www.nuget.org/packages/SnapshotAssertions/) | Framework-agnostic core: `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `DocumentBlockEvaluator`, options types | BCL only |
-| [`SnapshotAssertions.TUnit`](https://www.nuget.org/packages/SnapshotAssertions.TUnit/) | TUnit-specific entry points: `MatchesSnapshot()`, `MatchesSnapshotFile()` and shorthands, `MatchesDocumentBlock()` | `SnapshotAssertions` + `TUnit.Assertions` + `TUnit.Core` |
+| [`SnapshotAssertions`](https://www.nuget.org/packages/SnapshotAssertions/) | Framework-agnostic core: `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `DocumentBlockEvaluator`, `InlineSnapshotEvaluator`, options types | BCL only |
+| [`SnapshotAssertions.TUnit`](https://www.nuget.org/packages/SnapshotAssertions.TUnit/) | TUnit-specific entry points: `MatchesSnapshot()`, `MatchesSnapshotFile()` and shorthands, `MatchesDocumentBlock()`, `MatchesInlineSnapshot()` | `SnapshotAssertions` + `TUnit.Assertions` + `TUnit.Core` |
 
 You install `SnapshotAssertions.TUnit`; `SnapshotAssertions` comes transitively. Adapters for other test frameworks (NUnit, xUnit, MSTest) are not planned; the family targets TUnit.
 
@@ -102,12 +114,12 @@ The two packages place types in two namespaces with deliberately-different scope
 
 | Type / member | Namespace | Auto-imported? |
 |---|---|---|
-| `MatchesSnapshot()`, `MatchesSnapshotFile()` (source-generated entries + shorthand extensions) | `TUnit.Assertions.Extensions` | **Yes**: TUnit auto-imports |
+| `MatchesSnapshot()`, `MatchesSnapshotFile()` (source-generated entries + shorthand extensions), `MatchesInlineSnapshot()` | `TUnit.Assertions.Extensions` | **Yes**: TUnit auto-imports |
 | `SnapshotOptions`, `SnapshotLineEndingMode`, `SnapshotBomHandling`, `SnapshotTrailingWhitespace`, `SnapshotTrailingNewline` | `SnapshotAssertions` | **No**: needs `using SnapshotAssertions;` |
-| `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `SnapshotResult`, `SnapshotPaths`, `SnapshotException` | `SnapshotAssertions` | **No**: same path |
-| `SnapshotAssertion` (CRTP-style assertion class) | `SnapshotAssertions.TUnit` | **No**: only needed for explicit-import / advanced scenarios |
+| `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `SnapshotResult`, `SnapshotPaths`, `SnapshotException`, `InlineSnapshotEvaluator`, `InlineSnapshotSite`, `InlineSnapshotResult` | `SnapshotAssertions` | **No**: same path |
+| `SnapshotAssertion` (CRTP-style assertion class), `InlineSnapshotAssertion` (the assertion `MatchesInlineSnapshot()` returns) | `SnapshotAssertions.TUnit` | **No**: only needed for explicit-import / advanced scenarios |
 
-**Practical consequence:** test files that *only* call `Assert.That(text).MatchesSnapshot()` need no `using` from this package. Files that pass `SnapshotOptions` or call helpers like `SnapshotFileResolver.GetDefaultSnapshotsDirectory(...)` need `using SnapshotAssertions;`.
+**Practical consequence:** test files that *only* call `Assert.That(text).MatchesSnapshot()` or `Assert.That(text).MatchesInlineSnapshot(...)` need no `using` from this package. Files that pass `SnapshotOptions` or call helpers like `SnapshotFileResolver.GetDefaultSnapshotsDirectory(...)` need `using SnapshotAssertions;`.
 
 **Recommended:** put both into a single `GlobalUsings.cs` in your test project so every test file sees them without ceremony:
 
@@ -233,8 +245,10 @@ These patterns can also match a custom-path baseline, or a folder, whose name co
 `report.actual.json`). For a new baseline, `git check-ignore -v <path>` prints the `.gitignore` line that matches it (a
 line starting with `!` keeps it); add a `!` line for a baseline or folder it ignores, or rename it.
 
-Recommended `.gitattributes` for UTF-8 baselines, so cross-platform runs don't produce false-positive
-trailing-CRLF diffs against committed baselines:
+Line endings are not compared by default (`LineEndingMode` is `NormalizeToLF`), so a baseline that a Windows checkout
+turns into CRLF still matches LF output, and the baselines need no `.gitattributes` rule. A test that compares line
+endings (`LineEndingMode = Ordinal`, for output whose line endings are the contract) needs its UTF-8 baselines stored
+and checked out with one line ending, for example LF:
 
 ```gitattributes
 *.expected.txt text eol=lf
@@ -242,10 +256,10 @@ trailing-CRLF diffs against committed baselines:
 ```
 
 Adding these lines to an existing repository does not convert baselines that are already committed or checked out;
-convert them once as in [Tests pass on Windows but fail on Linux](#tests-pass-on-windows-but-fail-on-linux-crlf-mismatch),
+convert them once as in [Tests pass on Windows but fail on Linux](#tests-pass-on-windows-but-fail-on-linux-crlf-mismatch-under-ordinal),
 fix two. Git converts line endings byte by byte, so it does not normalize a UTF-16 or UTF-32 baseline and can corrupt
 one: convert such baselines to UTF-8, or keep them out of these patterns (for example with `-text`) and compare them
-with `NormalizeToLF`.
+under the default `NormalizeToLF`.
 
 ## Using existing golden files
 
@@ -258,16 +272,14 @@ UTF-32); a file in another encoding needs converting once.
 // The repository root, found once (for example by walking up to the solution file).
 private static readonly string Fixtures = Path.Combine(RepoRoot, "tests", "fixtures", "celldiff");
 
-// Character for character after line-ending normalization (CRLF and CR become LF); a leading byte-order mark is ignored.
-private static readonly SnapshotOptions Golden =
-    SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.NormalizeToLF };
-
+// Character for character, except that line endings are not compared (CRLF and CR count as LF) and a leading
+// byte-order mark is ignored: the default options.
 [Test]
 public async Task Insert_line_diff_matches_golden()
 {
     var actual = RenderDiff(before, after);
 
-    await Assert.That(actual).MatchesSnapshotFile(Path.Combine(Fixtures, "insert-line.golden.txt"), Golden);
+    await Assert.That(actual).MatchesSnapshotFile(Path.Combine(Fixtures, "insert-line.golden.txt"));
 }
 ```
 
@@ -276,8 +288,8 @@ What a hand-rolled golden helper does, and the equivalent here:
 | Hand-rolled helper | `SnapshotAssertions.TUnit` |
 |---|---|
 | Fixture folder in the source tree, any file name | `MatchesSnapshotFile(path)` with an absolute path. A relative path resolves against the current working directory, so build the path from the repository root. |
-| Compare exactly after normalizing CRLF and CR to LF | `SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.NormalizeToLF }`. Trailing whitespace and the final newline still count. A byte-order mark at the start of the golden file is not compared under the default `StripBom`. `SnapshotOptions.NormalizedLineEndings` is the same but ignores the final newline; every line break still counts. |
-| An update flag rewrites the golden files | `SNAPSHOT_ACCEPT=1 dotnet test` writes the normalized actual content (here with LF line endings, as UTF-8 without a byte-order mark) over each golden file that does not match, so the committed file changes in place. |
+| Compare exactly after normalizing CRLF and CR to LF | The default options: line endings are not compared (`LineEndingMode` is `NormalizeToLF`). Trailing whitespace and the final newline still count. A byte-order mark at the start of the golden file is not compared under the default `StripBom`. `SnapshotOptions.NormalizedLineEndings` also ignores the final newline; every line break still counts. |
+| An update flag rewrites the golden files | `SNAPSHOT_ACCEPT=1 dotnet test` writes the normalized actual content (with LF line endings under the default options, as UTF-8 without a byte-order mark) over each golden file that does not match, so the committed file changes in place. |
 | CI never updates | Accept mode is refused while `CI` or `TF_BUILD` is `1`, `true` or `yes`. GitHub Actions and GitLab CI set `CI`; Azure Pipelines sets `TF_BUILD`. See [Accept-changes workflow](#accept-changes-workflow), also for a pipeline step that regenerates on purpose. |
 | A missing golden file fails with instructions | "Snapshot baseline does not exist", with both paths and how to accept. |
 | The actual output is written on failure | Next to the baseline: `insert-line.golden.txt` gets `insert-line.golden.actual.txt` (every case in [Snapshot file conventions](#snapshot-file-conventions)). Ignore them as in the [recommended `.gitignore`](#project-setup-csproj-wiring). |
@@ -285,12 +297,14 @@ What a hand-rolled golden helper does, and the equivalent here:
 No csproj wiring is needed: the build targets copy only the `.expected.txt` files under `Snapshots/` (`Snapshots/**/*.expected.txt`) to the output directory, and an
 absolute path reads the golden file where it is.
 
-With the default `Ordinal` line endings instead of `NormalizeToLF`, add UTF-8 golden files to `.gitattributes` (for
-example `*.golden.txt text eol=lf`) so a Windows checkout does not turn them into CRLF. Golden files already committed
-or checked out need a one-time conversion: [fix two](#tests-pass-on-windows-but-fail-on-linux-crlf-mismatch) under
-troubleshooting, with your pattern in place of `*.expected.txt`. The rule is for UTF-8 files only: Git converts line
-endings byte by byte, so it does not normalize a UTF-16 or UTF-32 file and can corrupt one. Convert such golden files
-to UTF-8, or keep them out of the rule (for example with `-text`) and compare them with `NormalizeToLF`.
+Golden files that a Windows checkout turns into CRLF still match, because line endings are not compared by default.
+Where they are the contract and a test sets `LineEndingMode = SnapshotLineEndingMode.Ordinal`, add UTF-8 golden files to
+`.gitattributes` (for example `*.golden.txt text eol=lf`) so a Windows checkout does not turn them into CRLF. Golden
+files already committed or checked out need a one-time conversion:
+[fix two](#tests-pass-on-windows-but-fail-on-linux-crlf-mismatch-under-ordinal) under troubleshooting, with your
+pattern in place of `*.expected.txt`. The rule is for UTF-8 files only: Git converts line endings byte by byte, so it
+does not normalize a UTF-16 or UTF-32 file and can corrupt one. Convert such golden files to UTF-8, or keep them out of
+the rule (for example with `-text`) and compare them under the default `NormalizeToLF`.
 
 ## Entry points
 
@@ -309,7 +323,7 @@ Methods on the `SnapshotAssertion` returned from `MatchesSnapshot()`:
 |---|---|
 | `.WithName(string snapshotName)` | Override the default test-context-derived snapshot name. The file becomes `Snapshots/{snapshotName}.expected.txt`. Path separators in the name are rejected. |
 | `.AtPath(string filePath)` | Override path resolution entirely with an explicit absolute or relative file path to the expected baseline. Relative paths resolve against the current working directory. |
-| `.WithOptions(SnapshotOptions options)` | Override the comparison options (line-ending handling, BOM, trailing whitespace, trailing newline). Default is `SnapshotOptions.Default` (strict). |
+| `.WithOptions(SnapshotOptions options)` | Override the comparison options (line-ending handling, BOM, trailing whitespace, trailing newline). Default is `SnapshotOptions.Default` (line endings not compared, everything else compared as it is). |
 | `.WithScrubber(SnapshotScrubber scrubber)` *(v0.2.0+)* | Append a text-transform pass that runs before comparison. Multiple `.WithScrubber()` calls compose left-to-right; the first scrubber receives the raw actual content, each subsequent scrubber receives the previous scrubber's output. See [Scrubbers (volatile value handling)](#scrubbers-volatile-value-handling). |
 
 ### Shorthand entry-point extensions
@@ -328,16 +342,32 @@ ceremony:
 All shorthands return a `SnapshotAssertion`, so you can still chain further (for example,
 `.MatchesSnapshot("MyName").WithOptions(...)` if you want to combine).
 
+### Inline snapshot entry
+
+`Assert.That(string).MatchesInlineSnapshot(expected)` *(v0.12.0+)*: the expected text is the string literal in the
+call itself, and accept mode writes it there; see [Inline snapshots](#inline-snapshots). It is a hand-written extension
+in `TUnit.Assertions.Extensions` (no `using` needed) and returns an `InlineSnapshotAssertion` with two chain methods:
+
+| Method | Effect |
+|---|---|
+| `.WithOptions(SnapshotOptions options)` | Override the comparison options. Options with `LineEndingMode = Ordinal` throw an `ArgumentException`: the literal has the line endings of the source file as checked out. |
+| `.WithScrubber(SnapshotScrubber scrubber)` | Append a scrubber, as on `MatchesSnapshot()`. The literal holds the scrubbed text. |
+
+Only `expected` is meant to be passed. The compiler fills the other parameters (`expectedExpression`, `callerFilePath`,
+`callerLineNumber`, `callerMemberName`) with the call's location and the source text of `expected`; do not pass them.
+
 ## Comparison options
 
-`SnapshotOptions` is a sealed record with strict-by-default values. Two presets are provided:
+`SnapshotOptions` is a sealed record. By default line endings are not compared and everything else is. Two presets are
+provided:
 
-- `SnapshotOptions.Default`: strict default. Line endings, per-line trailing whitespace and the final newline are
-  compared as they are; only a leading byte-order mark is ignored (see [`SnapshotBomHandling`](#snapshotbomhandling)).
-- `SnapshotOptions.NormalizedLineEndings`: for cross-platform tests. CRLF and CR become LF
-  (`NormalizeToLF`) and the final newline is ignored (`TrailingNewline.Optional`); every line break still counts,
-  so blank lines and where lines break are compared. Before 0.9.0 the preset removed line breaks altogether;
-  re-accept a baseline that was accepted under it (it is one line).
+- `SnapshotOptions.Default`: the defaults, used when no options are passed. Line breaks are normalized to LF (CRLF,
+  LF and a lone CR compare equal, and accept mode and the `.actual` file write LF), per-line trailing whitespace and
+  the final newline are compared as they are, and a leading byte-order mark is ignored (see
+  [`SnapshotBomHandling`](#snapshotbomhandling)). Before 0.12.0 the default compared line endings (`Ordinal`).
+- `SnapshotOptions.NormalizedLineEndings`: the defaults with the final newline ignored (`TrailingNewline.Optional`);
+  every line break still counts, so blank lines and where lines break are compared. Before 0.9.0 the preset removed
+  line breaks altogether; re-accept a baseline that was accepted under it (it is one line).
 
 Beyond the presets, `WithNormalizer(Func<string, string>)` (v0.5.0+) attaches a caller-supplied transform that runs on both the actual content and the expected baseline *before* any built-in normalization. Use it to canonicalize content whose textual form is noisy but semantically irrelevant: reformat JSON or XML, sort a nondeterministic collection, mask volatile fields, or normalize number formatting. Chaining composes in registration order (the first registered runs first), and the committed baseline stores the canonical form, so a reordering or reformatting that does not change meaning is not a diff. The normalizer has to be idempotent (normalizing its own output changes nothing): it runs on the actual content and on the stored baseline, which already holds the canonical form.
 
@@ -354,9 +384,26 @@ How line-ending differences between the actual content and the expected baseline
 
 | Value | Behavior |
 |---|---|
-| `Ordinal` (default) | No line-ending normalization: each line's ending is compared as it is, so CRLF and LF are different. Under `TrailingNewline = Optional` the final line's ending, whichever it is, is not compared. |
-| `NormalizeToLF` | Both sides normalized to LF before comparison. Cross-platform-safe. |
+| `NormalizeToLF` (default) | Both sides normalized to LF before comparison: CRLF, LF and a lone CR are one line break. Accept mode and the `.actual` file write LF. Cross-platform-safe. |
+| `Ordinal` | For output whose line endings are the contract. No line-ending normalization: each line's ending is compared as it is, so CRLF and LF are different, and the content is written with its own line endings. Under `TrailingNewline = Optional` the final line's ending, whichever it is, is not compared. The default before 0.12.0. |
 | `NormalizeToCRLF` | Both sides normalized to CRLF before comparison. Windows-leaning. |
+
+To compare line endings, start from the defaults and set `Ordinal`:
+
+```csharp
+private static readonly SnapshotOptions ExactLineEndings =
+    SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal };
+
+[Test]
+public async Task Wire_frame_keeps_its_crlf_line_endings()
+{
+    await Assert.That(payload).MatchesSnapshot(ExactLineEndings);
+}
+```
+
+Under `Ordinal` a mismatch in line endings alone shows every line as context and ends with a hint that names each
+side's endings (`expected: LF, actual: CRLF`). `NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode`
+property; the enum's own default value, `default(SnapshotLineEndingMode)`, is still `Ordinal`.
 
 `IgnoreLineEndings`, which was marked obsolete, has been removed: replace it with `NormalizeToLF`, which keeps every line break in the comparison. A baseline that an earlier version accepted as one line has to be accepted again. A value outside the enum is rejected with an `ArgumentOutOfRangeException` when content is compared or written.
 
@@ -395,12 +442,12 @@ Under `Forbidden` the failure output names which side ends with a newline. The w
 
 ### Constructing customized options
 
-Use C# record `with` syntax to build a customized set:
+Use C# record `with` syntax to build a customized set. A property you do not set keeps its default, so line endings
+stay normalized to LF here:
 
 ```csharp
 var options = SnapshotOptions.Default with
 {
-    LineEndingMode = SnapshotLineEndingMode.NormalizeToLF,
     TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine,
 };
 
@@ -519,6 +566,57 @@ await Assert.That(text)
 
 Correlation is ordinal on the matched value (differing casing is a distinct value). A `string`-overload sibling, `Scrubbers.IndexedPattern(string pattern, string kind)`, compiles the pattern with `NonBacktracking | CultureInvariant` exactly like `Scrubbers.Pattern(string, string)`. Passing a built-in `kind` (e.g. `"guid"`) shares that built-in's index counter. Reach for `IndexedPattern` when a volatile value falls outside the built-in kinds but same-value correlation across the snapshot still matters; reach for `Pattern` when every match should collapse to a single literal token.
 
+### `Scrubbers.NamedNumbers` for `name=number` values
+
+Counters in a status line or a log message (`uptime=12s`, `gc0=3`) change from run to run, while their names belong in
+the baseline. `Scrubbers.NamedNumbers(IEnumerable<string> names, string kind)` *(v0.12.0+)* replaces the number after
+each of the names and an equals sign with the token `<kind>`, and keeps the name, the equals sign and what follows the
+number, such as a unit. One call covers every name of one kind, where `Scrubbers.Pattern` needs a pattern per name,
+with the name written in the pattern and again in the token:
+
+```csharp
+private static readonly SnapshotScrubber RuntimeCounters = Scrubbers.Combine(
+    Scrubbers.NamedNumbers(["uptime"], "seconds"),
+    Scrubbers.NamedNumbers(["ws", "heap"], "bytes"),
+    Scrubbers.NamedNumbers(["gc0", "gc1", "gc2"], "count"));
+
+[Test]
+public async Task Heartbeat_matches()
+{
+    await Assert.That(heartbeat).MatchesSnapshot().WithScrubber(RuntimeCounters);
+}
+
+// Input:            heartbeat uptime=12s ws=4096B heap=1048576B gc0=3 gc1=12 gc2=0
+// Compared content: heartbeat uptime=<seconds>s ws=<bytes>B heap=<bytes>B gc0=<count> gc1=<count> gc2=<count>
+```
+
+A number is an optional minus sign, ASCII digits and an optional fraction after a decimal point. Names are matched
+ordinally, with no white space around the equals sign; a name may hold a space or a dot. A name that starts with a
+letter, digit or underscore does not match right after one. With the names `Gen0`, `x` and `GC heap` and the kind `n`:
+
+| Input | Compared content |
+|---|---|
+| `Gen0=5` | `Gen0=<n>` |
+| `XGen0=5` | `XGen0=5` (the name does not start at a word boundary) |
+| `x=-3`, `x=007` | `x=<n>` |
+| `x=1.25s` | `x=<n>s` |
+| `x=12,5` | `x=<n>,5` (a decimal comma is not part of the number) |
+| `x=1e5` | `x=<n>e5` (nor is an exponent) |
+| `x= 5` | `x= 5` (white space after the equals sign) |
+| `GC heap=7 MB` | `GC heap=<n> MB` |
+| `a.x=4` | `a.x=<n>` |
+
+Every match becomes the same token, without an index: counters repeat a value by chance, and an indexed token would put
+the number of distinct values into the baseline. Use `IndexedPattern` for values that must stay correlated. The token
+starts with `<`, which no number does, so the scrubber never rewrites a token it wrote, and it composes with the other
+scrubbers in any order;
+when two scrubbers match the same number (`ts=1746619530000` for `UnixEpochMillis` too), the first in the chain wins. A
+`null` list, name or kind throws an `ArgumentNullException`; an empty list, a name that is empty or holds `=` or a line
+break, and a kind that is empty or holds `<`, `>` or a line break throw an `ArgumentException`.
+
+For a value that is not one `name=number` pair, use `Scrubbers.Pattern`: white space around the separator, a `:`
+separator, or a compound value such as `gen=1/2/3`, of which only the first number would be replaced.
+
 ### Composing multiple scrubbers
 
 Chained `.WithScrubber(...)` calls compose left-to-right: the first scrubber receives the raw actual content; each subsequent scrubber receives the previous scrubber's output. All scrubbers in the chain share a single `SnapshotScrubberState` so recurring values keep stable tokens across the whole snapshot.
@@ -633,6 +731,46 @@ or set SNAPSHOT_ACCEPT=1 (in a non-CI shell) to accept automatically.
 Project baseline: C:\src\MyApp.Tests\Snapshots\PublicApiTests.Foo.expected.txt
 ```
 
+### Inline snapshot without an expected value
+
+A new [inline snapshot](#inline-snapshots), `MatchesInlineSnapshot()` without an argument, fails with the actual value
+and the call's file and line. Nothing is written without accept mode:
+
+```text
+to match the inline snapshot
+
+Inline snapshot has no expected value.
+  Call:   /repo/tests/App.Tests/OrderSummaryTests.cs:18
+  Actual: Order(id=42 status=Shipped | items=3 total=19.90)
+
+To write the actual value into the call, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.
+```
+
+A value of several lines, or one line with a final line break, is listed as `Actual (N lines):` with each line indented
+by four spaces, cut after 20 lines with `... (N more lines)`. The scrubber suggestions of a mismatch also run on these
+lines, so a GUID or a timestamp is pointed out before accept mode writes it into the source.
+
+### Mismatched inline snapshot
+
+```text
+to match the inline snapshot
+
+Inline snapshot did not match.
+  Call: /repo/tests/App.Tests/OrderStateTests.cs:27
+  Diff: '-' lines are the inline snapshot's, '+' lines the actual value's
+
+ Order 42
+-  status: Created
++  status: Shipped
+   items: 3
+
+To rewrite the inline snapshot with the actual value, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.
+```
+
+The diff has the same prefixes as for a baseline, and the scrubber suggestions and the `Forbidden` trailing-newline
+hint follow it when they apply. The file and line are the ones the compiler recorded for the call: the line of the
+method name.
+
 ## Accept-changes workflow
 
 Three modes, in order of preference:
@@ -654,12 +792,14 @@ Three modes, in order of preference:
    In PowerShell: `$env:SNAPSHOT_ACCEPT = '1'; dotnet test; Remove-Item Env:SNAPSHOT_ACCEPT`.
    Every mismatched or missing baseline is written automatically: the normalized actual content overwrites or
    creates the expected baseline, and the assertion passes (with `SnapshotMatchOutcome.Accepted`). A
-   [document block](#generated-blocks-in-documents) that differs is written into its document the same way.
+   [document block](#generated-blocks-in-documents) that differs is written into its document the same way, and an
+   [inline snapshot](#inline-snapshots) that has no expected value or differs is written into the string literal of
+   its call in the test source.
 
    **CI guard:** if the `CI` or `TF_BUILD` environment variable is also `1`, `true` or `yes` (GitHub Actions and
    GitLab CI set `CI=true`; Azure Pipelines sets `TF_BUILD=True`), accept-mode is *refused* even if
-   `SNAPSHOT_ACCEPT` is set, so a stray pipeline configuration cannot silently accept baseline drift. See
-   `SnapshotAcceptMode.IsActive` for the exact rule.
+   `SNAPSHOT_ACCEPT` is set, so a stray pipeline configuration cannot silently accept baseline drift. The guard
+   covers baselines, document blocks and inline snapshots alike. See `SnapshotAcceptMode.IsActive` for the exact rule.
 
    A pipeline step whose job is to regenerate the baselines (for example to open a pull request with them) sets
    `SNAPSHOT_ACCEPT_IN_CI` to `1` (or `true` or `yes`) next to `SNAPSHOT_ACCEPT` for that step only, so the guard
@@ -677,7 +817,7 @@ Three modes, in order of preference:
    on Azure Pipelines use `SNAPSHOT_ACCEPT_IN_CI`.
 
 Step 3 (`SNAPSHOT_ACCEPT=1`) writes a default-named or `.WithName(...)` baseline directly into the
-**source** `Snapshots/` folder, not the test binary's output directory, so the committed baseline is updated in
+**source** `Snapshots/` folder, so the committed baseline is updated in
 place even under `dotnet test --no-build`. Since v0.9.0 that folder is the project's `Snapshots/` folder as
 recorded by the package's build targets (the runtime option `SnapshotAssertions.ProjectDirectory`), so it also works
 when the output directory is outside the project folder (for example with `UseArtifactsOutput`, `dotnet test -o` or
@@ -687,10 +827,290 @@ falls back to `SnapshotFileResolver.TryResolveSourceSnapshotsDirectory`, which w
 directory to the nearest folder that contains a `.csproj`, `.fsproj` or `.vbproj` file; with the default `bin/`
 layout, that is the test project. When no project is found either, accept-mode writes the `Snapshots/` folder in the
 test binary's directory, so you move those files into source yourself. The fallback walk can also find an unrelated
-project higher up when the output directory is outside the project, so keep the build targets imported. An explicit
+project higher up when the output directory is outside the project, so keep the build targets imported. A baseline that
+is itself a symbolic link becomes a regular file; the file it leads to is not changed. An explicit
 `.AtPath(...)` or `MatchesSnapshotFile(path)` is always written at that path. For steps 1 and 2 you copy the
 `.actual.txt` from the output directory over the `.expected.txt` in the source `Snapshots/` folder yourself (the
 failure message's `Project baseline:` line gives that path); the next build picks up the new committed baseline.
+
+Since v0.12.0 step 3 also writes the baseline's copy in the test binary's output directory, which a normal run reads, so
+the next `dotnet test --no-build` passes; before, that run failed until a build had copied the baseline. Each target
+framework has its own output directory, so only those whose tests ran in accept mode are updated. The copy is written
+only when the package's build targets make the build copy the baselines. It is not written, and you build before the next
+run with `--no-build`, when:
+
+- the build targets are not imported;
+- `SnapshotAssertionsAutoIncludeSnapshots` is `false`, also when a `<None>` item of your own copies the baselines;
+- the recorded project folder does not exist.
+
+A copy that cannot be replaced, such as a read-only file on Windows or one that another program has open, is left as it
+is, and the test still passes: solve that, and build before the next run with `--no-build`. When you delete a new
+baseline again before the first build with it, delete its copy in the output directory too: that build does not know the
+copy, and the test would keep passing on it.
+
+## Inline snapshots
+
+`MatchesInlineSnapshot(expected)` *(v0.12.0+)* compares a string with the expected text written in the call itself, a
+string literal in the test source, and accept mode writes that literal. There is no baseline file: the test and its
+expected text are read and reviewed in one place.
+
+```csharp
+[Test]
+public async Task Summary_of_a_shipped_order()
+{
+    await Assert.That(OrderSummary.For(order)).MatchesInlineSnapshot("Order(id=42 status=Shipped | items=3 total=19.90)");
+}
+
+[Test]
+public async Task Timeline_of_a_shipped_order()
+{
+    await Assert.That(RenderTimeline(order))
+        .MatchesInlineSnapshot("""
+            [00] Created order=<guid:0>
+            [01] Shipped order=<guid:0> items=3
+            """)
+        .WithScrubber(Scrubbers.Guid);
+}
+```
+
+### When to use an inline snapshot
+
+An inline snapshot suits a short, deterministic text that a reader wants to see next to the code that produces it: a
+one-line summary, a few lines of rendered output, a small piece of generated code. A baseline file suits long or wide
+output (a public API surface, a report), output whose line endings are the contract, output that differs per target
+framework, and a test with several `[Arguments]` rows, for which `MatchesSnapshot()` names a baseline per row.
+
+### Writing and accepting an inline snapshot
+
+1. Write the call without an argument: `MatchesInlineSnapshot()`. The test fails with the actual value and the call's
+   file and line ([Inline snapshot without an expected value](#inline-snapshot-without-an-expected-value)).
+2. Run the test with `SNAPSHOT_ACCEPT=1`, as in the [Accept-changes workflow](#accept-changes-workflow) and under the
+   same CI guard. Accept mode writes the value into the call, and the assertion passes. Review the change to the test
+   file as any other change.
+3. When the value changes later, the test fails with a diff
+   ([Mismatched inline snapshot](#mismatched-inline-snapshot)), and an accepting run rewrites the literal in place.
+
+How the comparison works:
+
+- **Options.** `SnapshotOptions.Default`, as for a baseline: line endings are not compared, so a test file checked out
+  with CRLF matches LF output, and per-line trailing white space and the final line break are compared.
+  `.WithOptions(...)` replaces the options. `LineEndingMode = Ordinal` throws an `ArgumentException`: the literal has
+  the line endings of the source file as checked out, so use `MatchesSnapshot()` for output whose line endings are the
+  contract. `NormalizeToCRLF` is allowed.
+- **The final line break counts.** A value that ends with a line break is written with an empty last line before the
+  closing `"""`. With `.WithOptions(SnapshotOptions.NormalizedLineEndings)` the final line break is not compared, and
+  accept mode writes the literal without that line.
+- **Scrubbers** (`.WithScrubber(...)`) run on the actual value before the comparison, so the literal holds the scrubbed
+  text (`<guid:0>`), as a baseline does. A normalizer (`WithNormalizer`) runs on both sides, and accept mode writes its
+  output.
+- **The expected value.** No argument, or `null`, means no expected value yet; `""` is an expected value, the empty
+  string. The argument can be positional or named (`expected:`). A constant or any other expression compares like a
+  literal, but accept mode cannot rewrite it (see below).
+- A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
+  file is never read or written. In accept mode a matching value is checked against the source file too, when the file
+  is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it. A call reached
+  with two different values in one process is refused even when one of them matches.
+
+How accept mode finds the call: the compiler records the source file (`[CallerFilePath]`), the line of the call's
+opening parenthesis, which is the line of the method name unless the call is split there (`[CallerLineNumber]`), the
+calling member (`[CallerMemberName]`) and the source text of the argument (`[CallerArgumentExpression]`). Accept mode
+looks for a call to `MatchesInlineSnapshot` whose parenthesis is on that line, in the calling
+member, and tells two calls on one line apart by their argument text. That line and that text belong to the text the
+build compiled, so accept mode first checks that the file is that text: the compiler records a SHA-256 checksum of every
+source file in the test assembly's PDB, and accept mode compares the file's bytes with it. It finds the call there,
+counts its place among the calls of `MatchesInlineSnapshot` in the compiled text, and takes the call at that place in
+the file as it is now: a rewrite changes an argument, never the number or the order of the calls. Rewrites by every
+test process of the same build are recorded in a journal next to the source file's lock file (the checksum of the
+compiled text and the checksum of the file after the last rewrite), with a copy of the compiled text. A source file
+that is neither the compiled text nor that text as accept mode rewrote it (edited after the build, or a build of an
+older text) is refused rather than searched: rebuild and run again. Accept mode re-reads the file for each rewrite.
+The rest of the file keeps every byte, its encoding and its byte order mark (a source file is read as UTF-8, or as
+UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes through a temporary file in the same
+folder that then replaces the source file. The file keeps who can read it:
+
+- accept mode reads the source file's access first (its mode and access list on Linux and macOS, its access rules on
+  Windows), and the temporary file lets no one else in: it is created for its user only, and gets the access once it is
+  written. On Windows no other program can read or write it before it replaced the source file, also when the folder's
+  rules change meanwhile. A program that opens the source file in the instant after that can find it in use, and has to
+  try again, as the comparisons of this package do;
+- on Windows rules that the source file inherits stay inherited. A folder can let no one give a file rules of its own, as
+  on some file servers: there a source file with the folder's rules is replaced by one that has them too, and one with
+  other rules is refused with an `UnauthorizedAccessException`, before anything is written;
+- the access is read again once the temporary file is written, and just before each attempt to replace the source file
+  (another process can block one for a moment). When it is another one by then, accept mode starts over with a new
+  temporary file, and when that keeps happening, or the source file is gone, it fails with an `IOException`. So a change of
+  the access meanwhile is kept; only one after the last read, when the content of the source file is checked once more and
+  the file is replaced, is not. Nor is a change noticed that is undone before the next read;
+- on macOS an entry that the folder passes on to new files holds from the creation of the temporary file until accept
+  mode removes it, before anything is written: a user it lets in could open the file in that instant, and keep it open;
+- when the new file gets a group other than the source file's (Linux, macOS), or a container has no number for the group,
+  the group and other users keep only what both had. On Linux a file with an access list is then its user's only, without
+  the list; so is one whose access list cannot be copied, as in a rootless container that has no number for a user in the
+  list;
+- on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
+  not as the root user in a container, or that user can lose access to them.
+
+A test project with two target frameworks runs each test in two processes at once. Accepting evaluations of one source
+file run one at a time, within a test process and across test processes, through a lock file in the user's lock folder.
+It is the lock file of [document blocks](#generated-blocks-in-documents) too, so a document block and an inline snapshot
+in one file wait for each other: an evaluation waits up to about 30 seconds while another process holds it, then throws
+an `IOException`, and it observes the test's cancellation token. The lock is named after the file's path with its
+folder as the system resolves it (through links and junctions; on Windows also short names and substituted drives), so
+one file reached through two folder paths has one lock, and it is read and written at that path; two hard links to one
+file, or one file under two mount points, have two locks, so give the writers one path. The lock folder holds the copies
+of compiled source files too. On Linux and macOS it is `SnapshotAssertions` in the user's cache folder
+(`$XDG_CACHE_HOME`, else `~/.cache`); on Windows it is `SnapshotAssertions` in the user's local application data folder
+(`%LOCALAPPDATA%`); when none of these passes the checks below, it is `SnapshotAssertions-<user>` in the temporary
+folder. The lock folder is checked before each
+use, so that no other user can read the copies or put a folder of their own in its place. On Linux and macOS:
+
+- each folder on its path, with links followed as the system follows them, must belong to the user running the tests
+  or the root user, and let no one else write in it unless it has the sticky bit (as `/tmp` has); this is checked
+  before a missing lock folder, or a missing folder on its way, is created;
+- it is created for its user only (mode `700`), as is each missing folder on its way;
+- it must be a folder, not a link, that belongs to the user running the tests and that the test process can write in;
+- on macOS, where a file's mode does not show its access list, no access list of the lock folder or a folder on its
+  path may allow access (an allow entry; one that only denies, as a home folder has, is fine), or be unreadable; the
+  folders on its path are checked before anything is created;
+- one that others can read, write or enter is made private, and refused when its mode cannot be changed (as on a
+  file system without Unix file modes).
+
+On Windows, where access rules rather than a mode say who can reach a folder:
+
+- it is created with access rules for its user only, which the files in it inherit, and with that user as its owner
+  (also when an elevated process creates it);
+- it must be a folder, not a junction or a symbolic link, that belongs to the user running the tests and that the
+  test process can write in;
+- one whose rules let anyone else in (also a rule that only the files in it inherit) is made private, with the files in
+  it (a file with rules of its own gets only the folder's), and refused when their rules cannot be changed; the files
+  accept mode writes there take the folder's rules;
+- the folders on its path are not checked: `%LOCALAPPDATA%` is in the user's profile, which other users cannot reach,
+  and so is the temporary folder unless `TMP` points elsewhere. Accept mode uses the lock folder by its final path, so
+  that a junction above it leads nowhere else later, and holds the folder open while it writes in it, so that neither it
+  nor a folder above it can be renamed or replaced meanwhile.
+
+When the lock folder is first needed, a cache folder (Linux, macOS) or local application data folder (Windows) that
+fails a check is passed over for the next one, and the last for the one in the temporary folder; the choice is made
+once per test process, so change a cache folder's permissions only while no test runs, or two processes of one run can
+choose different lock folders and stop waiting for each other. The one in the temporary folder is not passed
+over: when it fails a check, it is refused with an `IOException` (an `UnauthorizedAccessException` when it cannot be
+written), as is any lock folder that fails a check later. In a user namespace that does not map the root user, as in
+some rootless containers and sandboxes, the root user's folders show as another user's, so a lock folder under one is
+refused. When such a folder is below `/`, point `XDG_CACHE_HOME` (or `TMPDIR`) to a folder whose path the namespace
+maps. When `/` itself shows as another user's, every path passes through it, so no folder passes: the namespace has to
+map the owner of `/` (the root user). A process of an earlier version takes its locks in the temporary folder, so it
+does not wait for one of this version: stop the accepting runs of the old version before those of the new one. A call
+that the other process already rewrote with the same value is up to date: the assertion passes without a write. The
+lock files, journals and copies stay in the lock folder for the next run; delete the folder when no test runs to clean
+it up.
+
+A build that maps source paths (`ContinuousIntegrationBuild=true`, or a `PathMap`) records them as, for example,
+`/_/tests/App.Tests/OrderTests.cs`. Accept mode looks for the rest of such a path under the folders above the test
+binary, nearest first, which finds it with the default `bin/` layout and with `UseArtifactsOutput`. It rewrites the first
+one it finds: a copy of the test file at that path in a nearer folder, such as one that the build puts next to the test
+binary, is then rewritten instead of the source file.
+
+### The literal accept mode writes
+
+| Value | Written as |
+|---|---|
+| One line without `"` or `\` | A regular literal: `"Order(id=42)"`, and `""` for the empty string. |
+| One line with `"` or `\` that neither starts nor ends with `"` | A single-line raw literal: `"""a "b" \c"""`. |
+| Several lines, or one line that starts or ends with `"` | A multi-line raw literal, as below. |
+| A value with a line that ends with white space (a white-space-only line too), a control character other than a tab, U+2028 or U+2029, a format character (such as a byte order mark or a zero-width or bidirectional control), a space other than U+0020 (such as a no-break or narrow no-break space, which looks like a space), a lone surrogate, or only line breaks | One regular literal with escapes, whatever the rows above say: `"a  \nb"`, `"x\u200By"`. It uses `\\`, `\"`, `\0`, `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v`, `\uXXXX` for the other characters, and `\UXXXXXXXX` for a format character outside the Basic Multilingual Plane (such as a tag character). |
+
+The last row protects the value: editors remove trailing white space inside a raw literal, C# reads U+2028 and U+2029
+there as line breaks, and an invisible character would hide part of the value from the reviewer.
+
+A multi-line raw literal:
+
+- The opening `"""` takes the argument's place (right after `(` when the call has no argument). The content lines and
+  the closing `"""` are indented one step past the line of the method name: one tab when that line's indentation holds
+  a tab, otherwise four spaces. A rewrite of a multi-line raw literal keeps the indentation of its closing `"""`, so a
+  layout of your own stays.
+- Empty lines are written empty, without indentation. A final line break is an empty last line.
+- The delimiter has three quotes, or one more than the longest run of quotes in the value.
+- The lines are separated by the line break of the call's line, so a file checked out with CRLF stays CRLF.
+
+### What accept mode refuses
+
+Accept mode refuses what it cannot do safely: it writes nothing and throws an `InvalidOperationException` that names
+the file and what to do, when:
+
+- **The argument is not a string literal or `null`:** an interpolated or concatenated string, a constant, or the
+  parameter of a helper method that passes the expected text on. Write a regular, verbatim or raw literal, or leave the
+  argument out.
+- **The file is not the text the build compiled,** nor that text as accept mode rewrote it (edited after the build, or
+  a build of an older text). Rebuild and run with `SNAPSHOT_ACCEPT=1` again. Without a usable compiled checksum (no
+  portable PDB, SHA-1, or two PDBs that disagree) accept mode cannot tell, and refuses too, naming the reason.
+- **The call is in a form accept mode cannot read,** such as the method called as a static method
+  (`MatchesInlineSnapshotExtensions.MatchesInlineSnapshot(source, "...")`): write the expected value by hand.
+- **The file does not read as C# throughout:** accept mode reads every line, also the text of an `#if` branch that
+  this build leaves out, so an unclosed quote there is refused too, naming the line.
+- **The call holds another value:** another test process of this build, such as the run of another target framework,
+  or an earlier accepting run without a rebuild, wrote a different value into it. Content that differs per target
+  framework or per `[Arguments]` row cannot be one inline snapshot: give each value its own call, or use
+  `MatchesSnapshot()`, which names a baseline per row and can take a name per framework. When an earlier accepting run
+  wrote it, rebuild and run again.
+- **Two calls on the line hold the same expected value:** put each call on its own line.
+- **The recorded line cannot tell the call apart:** the file has a `#line` directive that renumbers its lines (the
+  compiler records the renumbered line), or an interpolated string on the call's line holds `MatchesInlineSnapshot`
+  (accept mode does not look into an interpolation hole). Move the call out of the interpolated string, or write the
+  expected value by hand.
+- **One call is reached with two different values in one test process:** a test with several `[Arguments]` rows, a
+  loop, or a helper shared by tests. An inline snapshot holds one value: give each value its own call, or use `MatchesSnapshot()`.
+- **The source file is not found:** a path that starts with `/_/` was not found under the folders above the test
+  binary. Accept mode needs a build of the sources on the machine that runs the tests.
+- **The file is not a C# source file** (`.cs`), or it cannot be read as C# (for example an unterminated string literal
+  or comment): rewrite the expected value by hand.
+
+These are errors in the test, not failed comparisons, so they propagate as their own exception when the assertion is
+awaited, as file problems do. A source file that is a symbolic link throws an `IOException` (a rewrite would turn the
+link into a file), one that is not valid text in its encoding an `InvalidDataException`, and one that cannot be
+replaced, such as a read-only file on Windows, an `IOException` or an `UnauthorizedAccessException`. Without accept mode none of
+these checks runs: a call reached with two different values simply fails for the value that differs.
+
+### Inline snapshot limitations
+
+- **C# only.** Accept mode rewrites `.cs` files. Raw literals need C# 11 or later; .NET 10 projects default to C# 14.
+- **A portable PDB with SHA-256 checksums.** Accept mode reads the compiled checksum of the source file from the PDBs of
+  the assemblies loaded from the test assembly's folder: for each, the PDB file next to it whose ID the assembly
+  records (a PDB file of another build is passed over), else the PDB embedded in it. That needs `DebugType` `portable`
+  (the default) or `embedded`, and the default `ChecksumAlgorithm` (SHA-256). The test assembly's own PDB speaks for
+  the files it compiled, and no other PDB stands in for it; the PDBs of the libraries it loaded speak for theirs (an
+  inline snapshot in a shared helper library), when the test assembly has a portable PDB of its own. The test assembly
+  is the process's entry assembly, as Microsoft.Testing.Platform runs a test project as its own application; under a host whose entry assembly is another program (VSTest's
+  `testhost`), accept mode can find no PDB of it and refuse. Without one (`DebugType` `none`, a Windows PDB, SHA-1, or
+  a native or single-file test host without a portable PDB) it refuses to rewrite, naming the reason; matching values
+  still pass. Two library PDBs that record different checksums for a file (two libraries that compile one linked file
+  from different texts) are refused too; for a file of the test assembly, its own PDB decides.
+- **No helper methods.** A method of your own that takes the expected text and passes it to `MatchesInlineSnapshot`
+  compares, but accept mode cannot rewrite it: the argument at the call is a parameter, not a literal.
+- **One value per call.** A row, loop iteration or target framework with a value of its own needs a call or a baseline
+  file of its own. Accept mode refuses most such cases in the run, but when the target framework whose value matches
+  the literal runs before the one with another value, that one writes its value and both pass; the next run without
+  accept mode then fails for the first. A matching value leaves no record: a record could not tell the other target
+  framework of this run from a later run, and would refuse the next accepting run after a change of the code under
+  test.
+- **A document block in the same file.** A document block and an inline snapshot in one C# file wait for each other,
+  but once accept mode wrote the block, the file is neither the compiled text nor that text as accept mode rewrote it,
+  so its inline snapshots are refused until the next build: build and run again.
+- **Save before accepting.** Accept mode rewrites the test file on disk. Save the files open in your editor before an
+  accepting run, and let the editor reload them afterwards: an editor that saves an older copy over the file undoes
+  the rewrite, and a file edited after the build is refused until the next build. A save while accept mode writes the
+  file is refused with an `IOException` rather than overwritten: accept mode reads the file again just before it
+  replaces it, so only a save in that very instant is not seen.
+- **One spelling per file.** On a file system that ignores case, two spellings of a source file's path share its lock
+  but not its journal, so the second is refused until the next build: reach each file through one spelling.
+- **A run stopped while writing.** A process stopped between rewriting a source file and recording the rewrite in its
+  journal leaves the file rewritten but unknown to the journal, so the next accepting run refuses it: review the
+  change, then rebuild.
+
+Outside TUnit, `InlineSnapshotEvaluator.EvaluateAsync(actualContent, site, options)` in the core package does the same
+(an overload with a `bool acceptMode` decides accept mode instead of the environment). An `InlineSnapshotSite` carries
+the call: `MethodName`, `FilePath`, `LineNumber`, `MemberName`, `Expected` and `ExpectedExpression`, which an adapter
+fills from the caller attributes of its own entry method. The content is passed after any scrubbers, and
+`InlineSnapshotResult` (`Outcome`, `IsPass`, `Describe()`) gives the outcome and the failure text.
 
 ## Generated blocks in documents
 
@@ -744,23 +1164,32 @@ The document carries the two marker lines, and the block between them:
   on exactly one line; the block ends at the first end marker line after it, so several blocks can share one end
   marker. A marker must not be empty or hold a line break, and the two must differ.
 - **Lines.** Each line of the string ends with `\n` or `\r\n`; the last line break is optional, and `""` is a block
-  of no lines. Empty lines at the start and end of the block count (in Markdown they keep a table apart from the
-  marker lines). The document's line breaks are not compared, so a document checked out with CRLF matches a block
-  built with LF. A line of the block that is a marker line, that ends with a carriage return no line feed follows, or
-  that holds a lone surrogate (half of a UTF-16 pair, which no encoding can write) throws an `ArgumentException`:
-  written into the document, it could not be read back as it was.
+  of no lines. Empty lines at the start and end of the block count. The document's line breaks are not compared, so a
+  document checked out with CRLF matches a block built with LF. A line of the block that is a marker line, that ends
+  with a carriage return no line feed follows, or that holds a lone surrogate (half of a UTF-16 pair, which no
+  encoding can write) throws an `ArgumentException`: written into the document, it could not be read back as it was.
+- **A Markdown table between the markers.** With HTML comment markers (`<!-- ... -->`, as above), GitHub renders a
+  table that starts right after the begin marker and ends right before the end marker; the empty lines in the example
+  are for the reader. With other marker lines, such as plain text or a `[//]: # (...)` comment, start and end the block
+  with an empty line: without them GitHub renders the end marker as one more row of the table, and a `[//]: #` begin
+  marker as text.
 - **Mismatch.** The assertion fails with the document's path and the line of the first difference (`path:line`) and a
   line diff, `-` for the document's lines and `+` for the block's. Nothing is written next to the document.
 - **Accept mode.** With `SNAPSHOT_ACCEPT=1` (and the same CI guard as for baselines), a block that differs is written
   between the markers and the assertion passes. The rest of the document keeps every byte, its encoding and its byte
   order mark; the block's lines get the line break of the begin marker's line. The write goes through a temporary
-  file in the document's folder and replaces the file, so the document gets the permissions of a new file. A document
-  that is itself a symbolic link is compared, but accept mode throws an `IOException` for it rather than turn the link
-  into a file: pass the path of the file it leads to. Accepting evaluations of one document run one at a time, within
-  a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
-  lock file in a folder of the temporary folder named after the user (`SnapshotAssertions-<user>`); an evaluation
-  waits up to about 30 seconds while another process holds it, then throws an `IOException`, and it observes the
-  test's cancellation token. The lock file stays for the next evaluation.
+  file in the document's folder and replaces the file, and the document keeps who can read it as a rewritten source file
+  does: its mode and access list (Linux, macOS) or access rules (Windows). A document that is saved while accept mode
+  writes it is refused with an `IOException` rather than overwritten; only a save in the very instant of the replacement
+  is not seen. A document that is itself a symbolic link is compared, but accept mode throws an `IOException` for it
+  rather than turn the link into a file: pass the path of the file it leads to. Accepting evaluations of one document
+  run one at a time, within a test process and across test processes (such as the `net10.0` and `net11.0` runs of one `dotnet test`), through a
+  lock file in the user's lock folder (`SnapshotAssertions` in the user's cache folder on Linux and macOS, and in the
+  local application data folder on Windows; see
+  [inline snapshots](#writing-and-accepting-an-inline-snapshot) for the details),
+  which inline snapshots in the same file share; an evaluation waits up to about 30 seconds while
+  another process holds it, then throws an `IOException`, and it observes the test's cancellation token. The lock file
+  stays for the next evaluation.
 - **No block, no write.** A document that does not exist, that has no begin marker line, that has it on more than one
   line, or that has no end marker line after it fails the assertion, in accept mode too: add the marker lines first.
 - **Encoding.** A document is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark. One that
@@ -818,19 +1247,28 @@ public async Task Order_lifecycle_states_match()
 }
 ```
 
-**Cross-platform comparison (LF/CRLF differences not meaningful):**
+**Keep a short expected text in the test (inline snapshot):**
 
 ```csharp
-await Assert.That(actual).MatchesSnapshot(
-    SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.NormalizeToLF });
+[Test]
+public async Task Status_line_of_a_shipped_order()
+{
+    await Assert.That(OrderSummary.For(order)).MatchesInlineSnapshot("Order(id=42 status=Shipped | items=3 total=19.90)");
+}
 ```
+
+Start with `MatchesInlineSnapshot()` and run once with `SNAPSHOT_ACCEPT=1` to write the literal; see
+[Inline snapshots](#inline-snapshots).
+
+**Cross-platform comparison (LF/CRLF differences not meaningful):** the default since 0.12.0. Line endings are not
+compared unless a test sets `LineEndingMode = SnapshotLineEndingMode.Ordinal`; see
+[`SnapshotLineEndingMode`](#snapshotlineendingmode).
 
 **Custom comparison rules:**
 
 ```csharp
 var options = SnapshotOptions.Default with
 {
-    LineEndingMode = SnapshotLineEndingMode.NormalizeToLF,
     TrailingWhitespace = SnapshotTrailingWhitespace.TrimTrailingPerLine,
     TrailingNewline = SnapshotTrailingNewline.Optional,
 };
@@ -1212,6 +1650,7 @@ The recipe is format-agnostic: the only per-format work is the decode step (`Par
 | Capability | `SnapshotAssertions.TUnit` | Verify |
 |---|---|---|
 | Text snapshot (string -> file) | ✅ | ✅ |
+| Inline snapshots (expected text in the test source) | ✅ | ✅ |
 | Object-graph snapshot (any object -> file) | ❌ | ✅ |
 | Automatic scrubbing of dynamic content (Guids, dates, IPs) | ⚠️ partial: opt-in via `WithScrubber()` for GUIDs / ISO 8601 / Unix-epoch-millis / custom regex; no IPs or auto-detection | ✅ |
 | IDE-integrated diff display | ❌ (relies on file paths in failure message) | ✅ |
@@ -1317,23 +1756,22 @@ targets copy `Snapshots/**/*.expected.txt` automatically, so check that the file
 or package is wired too, because the targets ship under `buildTransitive/`, unless the intermediate reference sets
 `PrivateAssets="all"` or excludes the build assets.
 
-### Tests pass on Windows but fail on Linux (CRLF mismatch)
+### Tests pass on Windows but fail on Linux (CRLF mismatch under `Ordinal`)
 
-Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines (every line renders unchanged) because the line-by-line view normalizes line endings away. From v0.6.2 the failure message adds an explicit hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
+This happens only in a test that compares line endings (`LineEndingMode = SnapshotLineEndingMode.Ordinal`); by default
+they are not compared. Before 0.12.0 `Ordinal` was the default.
 
-**Cause:** the committed `.expected.txt` was saved with CRLF line endings (a Windows
-default), but the test on Linux produces LF.
+Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines (every line renders unchanged) because the line-by-line view does not show line endings. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
 
-**Fix one (recommended):** normalize line endings on both sides at the call site:
+**Cause:** the baseline was checked out or saved with CRLF line endings (a Windows default), but the test produces LF,
+or the other way round.
 
-```csharp
-await Assert.That(actual).MatchesSnapshot(
-    SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.NormalizeToLF });
-```
+**Fix one (recommended):** when the line endings are not the contract, leave `LineEndingMode` at its default
+(`NormalizeToLF`): remove the `Ordinal` setting from the options.
 
-**Fix two:** when the producer always emits LF, add `*.expected.txt text eol=lf` to `.gitattributes` so committed
-baselines are always LF. Git does not convert baselines that are already committed or checked out, so convert them
-once:
+**Fix two:** when the line endings are the contract and the producer always emits LF, add
+`*.expected.txt text eol=lf` to `.gitattributes` so committed and checked-out baselines are always LF. Git does not
+convert baselines that are already committed or checked out, so convert them once:
 
 ```bash
 git add .gitattributes
@@ -1348,8 +1786,8 @@ The last two commands rewrite the checked-out baselines with LF; the next build 
 A producer that emits the platform's newline would then fail on Windows instead, so use fix one there.
 Git converts line endings byte by byte, so convert a UTF-16 or UTF-32 baseline to UTF-8 before running these commands.
 
-`SnapshotOptions.NormalizedLineEndings` also works here when the final newline does not matter: it is `NormalizeToLF`
-with the final newline ignored, and every line break still counts (see
+`SnapshotOptions.NormalizedLineEndings` also works here when the final newline does not matter either: it is the
+default (`NormalizeToLF`) with the final newline ignored, and every line break still counts (see
 [Comparison options](#comparison-options)).
 
 ### Bootstrapping baselines for a fresh test
@@ -1375,14 +1813,31 @@ This shouldn't happen: accept-mode is refused while `CI` or `TF_BUILD` is `1`, `
   with explicit values (`SNAPSHOT_ACCEPT`, `CI`, `TF_BUILD`, `SNAPSHOT_ACCEPT_IN_CI`) is the deterministic test
   surface; the no-arg overload reads the live environment.
 
+### Accept mode refuses to rewrite an inline snapshot
+
+Symptom: an accepting run throws `InvalidOperationException: Accept mode cannot rewrite the inline snapshot at
+<file>:<line>: the source file is not the text this build compiled ...`.
+
+**Cause:** the test binary was built from another version of the file: you (or an editor that saved an older copy over a
+rewrite) changed it after the build, or the build is older than the file. The line and the argument text the compiler
+recorded belong to the compiled text, so accept mode rewrites only that text.
+
+**Fix:** save the open files, rebuild, and run with `SNAPSHOT_ACCEPT=1` again. `dotnet test` without `--no-build`
+rebuilds first.
+
+When the message says instead that the call holds another value, written by another test process, the two target
+frameworks (or the `[Arguments]` rows that run in both) produced different values for one call; when it says the call
+is in a form accept mode cannot read, write the value by hand. See [What accept mode refuses](#what-accept-mode-refuses).
+
 ## Design notes
 
 - **`MatchesSnapshot()` is post-mortem, not interactive.** It compares actual against the committed baseline and passes or throws; it never prompts or opens a diff window. The IDE provides the interactive diff from the `.expected.txt` / `.actual.txt` files the assertion writes, so the same code path runs identically locally and in CI.
 - **The CI guard is on by default and has one explicit opt-out.** Accept-mode is disabled whenever `CI` or `TF_BUILD` is truthy, regardless of `SNAPSHOT_ACCEPT`. Only `SNAPSHOT_ACCEPT_IN_CI=1`, set deliberately for a pipeline step that regenerates baselines, lifts it. An accidental override would mean silent baseline drift in committed history, which is exactly what the guard prevents.
 - **Default names use the simple class name** (`{TestClassName}.{TestMethodName}`), not the full namespace, to keep file names short and avoid path-length surprises. Pass an explicit name to disambiguate two same-named test classes. Every instantiation of a generic test class (`Foo<int>`, `Foo<string>`) also resolves to the same name, so a generic test class names its snapshots with `.WithName(...)`.
 - **Target frameworks share baselines.** A test project that targets `net10.0` and `net11.0` runs each test once per framework with the same default name, so both runs read one baseline and write their `.actual.txt` into their own output folder. Accept mode, run for both at once by `dotnet test`, writes the same project file from both processes. That is safe when both frameworks produce the same content (each write is atomic and the content is the same). When the content depends on the framework, the last writer wins and the other framework fails on the next run, so give each framework a name of its own with `.WithName(...)`, one that includes the target framework.
-- **No `[CallerFilePath]`-based paths.** It doesn't propagate through TUnit's generated assertion methods (the values point at the generated extension, not your call site), so paths resolve from the binary directory, where the package's build targets copy the baselines.
-- **Strict defaults.** `SnapshotOptions.Default` preserves line endings and trailing whitespace/newline (only a leading byte-order mark is ignored); cross-platform normalization is opt-in via `LineEndingMode` (for example `NormalizeToLF`), never silent.
+- **No `[CallerFilePath]`-based paths for baseline files.** It doesn't propagate through TUnit's generated assertion methods (the values point at the generated extension, not your call site), so baseline paths resolve from the binary directory, where the package's build targets copy the baselines.
+- **Inline snapshots use caller information in a hand-written extension.** `MatchesInlineSnapshot` is written by hand rather than generated from `[AssertionExtension]`, so its `[CallerFilePath]`, `[CallerLineNumber]`, `[CallerMemberName]` and `[CallerArgumentExpression]` parameters receive the test's call site. Accept mode finds the literal from them with a small C# scanner (comments, string and character literals, names and brackets), not with the Roslyn compiler, so the package stays without dependencies, trimmable and AOT-compatible.
+- **Line endings are not compared by default.** The same output differs in line endings per operating system when it is built with `Environment.NewLine`, and the same baseline differs per checkout when Git converts line endings (`core.autocrlf`). Comparing them made a test fail on one machine and pass on another for a difference that is rarely the point of the test. Trailing whitespace and the final newline are still compared, and `LineEndingMode = Ordinal` compares line endings where they are the contract.
 
 ## Stability intent (pre-1.0)
 
@@ -1393,11 +1848,13 @@ The 0.x series may include breaking changes on minor-version bumps. Concretely:
   `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`,
   `LineDiffRenderer`, `SnapshotResult`, `SnapshotMatchOutcome`, `SnapshotPaths`,
   `SnapshotException`, `DocumentBlockAssertion`, `MatchesDocumentBlock`, `DocumentBlockEvaluator`,
-  `DocumentBlockResult`, `DocumentBlockOutcome`) are **intended-stable**. A rename or removal would require a major
-  version bump even pre-1.0.
+  `DocumentBlockResult`, `DocumentBlockOutcome`, `InlineSnapshotAssertion`, `MatchesInlineSnapshot`,
+  `InlineSnapshotEvaluator`, `InlineSnapshotSite`, `InlineSnapshotResult`) are **intended-stable**. A rename or removal
+  would require a major version bump even pre-1.0.
 - The **exact text format of the line-based diff** rendered by `LineDiffRenderer` is **not
   stable**. The format may gain extra detail or change in any release. Pin the *outcome* of
-  a `MatchesSnapshot()` or `MatchesDocumentBlock()` assertion (pass / fail), not the exact failure message text.
+  a `MatchesSnapshot()`, `MatchesDocumentBlock()` or `MatchesInlineSnapshot()` assertion (pass / fail), not the exact
+  failure message text.
 
 `PackageValidationBaselineVersion` tracks the previous shipped version; once pinned, any breaking change to the listed surface fails the package-validation build.
 

@@ -9,6 +9,13 @@ namespace SnapshotAssertions.TUnit
         protected override System.Threading.Tasks.Task<TUnit.Assertions.Core.AssertionResult> CheckAsync(TUnit.Assertions.Core.EvaluationMetadata<string> metadata) { }
         protected override string GetExpectation() { }
     }
+    public sealed class InlineSnapshotAssertion : TUnit.Assertions.Core.Assertion<string>
+    {
+        protected override System.Threading.Tasks.Task<TUnit.Assertions.Core.AssertionResult> CheckAsync(TUnit.Assertions.Core.EvaluationMetadata<string> metadata) { }
+        protected override string GetExpectation() { }
+        public SnapshotAssertions.TUnit.InlineSnapshotAssertion WithOptions(SnapshotAssertions.SnapshotOptions options) { }
+        public SnapshotAssertions.TUnit.InlineSnapshotAssertion WithScrubber(SnapshotAssertions.SnapshotScrubber scrubber) { }
+    }
     public sealed class RenderedSnapshotAssertion<T> : TUnit.Assertions.Core.Assertion<T>
     {
         public RenderedSnapshotAssertion(TUnit.Assertions.Core.AssertionContext<T> context, SnapshotAssertions.Render.SnapshotRenderer<T> renderer) { }
@@ -36,6 +43,10 @@ namespace TUnit.Assertions.Extensions
     public static class MatchesDocumentBlockExtensions
     {
         public static SnapshotAssertions.TUnit.DocumentBlockAssertion MatchesDocumentBlock(this TUnit.Assertions.Core.IAssertionSource<string> source, string documentPath, string beginMarker, string endMarker) { }
+    }
+    public static class MatchesInlineSnapshotExtensions
+    {
+        public static SnapshotAssertions.TUnit.InlineSnapshotAssertion MatchesInlineSnapshot(this TUnit.Assertions.Core.IAssertionSource<string> source, string? expected = null, [System.Runtime.CompilerServices.CallerArgumentExpression("expected")] string? expectedExpression = null, [System.Runtime.CompilerServices.CallerFilePath] string callerFilePath = "", [System.Runtime.CompilerServices.CallerLineNumber] int callerLineNumber = 0, [System.Runtime.CompilerServices.CallerMemberName] string callerMemberName = "") { }
     }
     public static class MatchesSnapshotRendererExtensions
     {

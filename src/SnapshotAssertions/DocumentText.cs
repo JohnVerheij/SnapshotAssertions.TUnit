@@ -19,9 +19,13 @@ internal sealed class DocumentText
     /// <param name="text">The text, without the byte order mark.</param>
     /// <param name="encoding">The encoding the text was decoded with.</param>
     /// <param name="preamble">The byte order mark the file starts with; empty when it has none.</param>
-    private DocumentText(string text, Encoding encoding, byte[] preamble)
+    /// <param name="bytes">The file's bytes as read.</param>
+    /// <param name="path">The full path the document was read from.</param>
+    private DocumentText(string text, Encoding encoding, byte[] preamble, byte[] bytes, string path)
     {
         Text = text;
+        Bytes = bytes;
+        Path = path;
         _encoding = encoding;
         _preamble = preamble;
         Lines = Split(text);
@@ -29,6 +33,12 @@ internal sealed class DocumentText
 
     /// <summary>The text, without the byte order mark.</summary>
     internal string Text { get; }
+
+    /// <summary>The file's bytes as read, byte order mark included.</summary>
+    internal byte[] Bytes { get; }
+
+    /// <summary>The full path the document was read from.</summary>
+    internal string Path { get; }
 
     /// <summary>The lines, in document order.</summary>
     internal IReadOnlyList<DocumentLine> Lines { get; }
@@ -39,11 +49,21 @@ internal sealed class DocumentText
     /// </summary>
     /// <param name="path">The full path of the document.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <param name="invalidTextMessage">The message for text that is not valid, with the path as <c>{0}</c> and the
+    /// encoding's name as <c>{1}</c>; <see langword="null"/> for a document's.</param>
     /// <returns>The document.</returns>
     /// <exception cref="InvalidDataException">The document is not valid text in its encoding.</exception>
-    internal static async Task<DocumentText> ReadAsync(string path, CancellationToken cancellationToken)
+    internal static async Task<DocumentText> ReadAsync(string path, CancellationToken cancellationToken, string? invalidTextMessage = null)
+        => Decode(await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false), path, invalidTextMessage);
+
+    /// <summary>Decodes a document's bytes as <see cref="ReadAsync"/> reads them.</summary>
+    /// <param name="bytes">The bytes.</param>
+    /// <param name="path">The full path they were read from.</param>
+    /// <param name="invalidTextMessage">The message for text that is not valid, as for <see cref="ReadAsync"/>.</param>
+    /// <returns>The document.</returns>
+    /// <exception cref="InvalidDataException">The bytes are not valid text in their encoding.</exception>
+    internal static DocumentText Decode(byte[] bytes, string path, string? invalidTextMessage = null)
     {
-        var bytes = await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false);
         var (encoding, markLength) = BaselineReader.Detect(bytes);
         var body = bytes.AsSpan(markLength);
         var text = encoding.GetString(body);
@@ -51,12 +71,12 @@ internal sealed class DocumentText
         {
             throw new InvalidDataException(string.Format(
                 CultureInfo.InvariantCulture,
-                "The document '{0}' is not valid {1} text, so its block cannot be compared or written. A document is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.",
+                invalidTextMessage ?? "The document '{0}' is not valid {1} text, so its block cannot be compared or written. A document is read as UTF-8, or as UTF-16 or UTF-32 when it starts with that byte order mark.",
                 MessageText.EscapeLineBreaks(path),
                 encoding.WebName));
         }
 
-        return new DocumentText(text, encoding, bytes[..markLength]);
+        return new DocumentText(text, encoding, bytes[..markLength], bytes, path);
     }
 
     /// <summary>Returns whether a line's content, without its line break, is the given text (ordinally), without
@@ -101,6 +121,18 @@ internal sealed class DocumentText
 
         var body = _encoding.GetBytes(builder.ToString());
         return [.. _preamble, .. body];
+    }
+
+    /// <summary>Returns the document's bytes with a span of its text replaced, encoded as it was read and with its byte
+    /// order mark.</summary>
+    /// <param name="start">The index of the span's first character.</param>
+    /// <param name="length">The span's length; 0 to insert.</param>
+    /// <param name="replacement">The new text of the span.</param>
+    /// <returns>The rewritten document.</returns>
+    internal byte[] ReplaceSpan(int start, int length, string replacement)
+    {
+        var text = string.Concat(Text.AsSpan(0, start), replacement, Text.AsSpan(start + length));
+        return [.. _preamble, .. _encoding.GetBytes(text)];
     }
 
     /// <summary>

@@ -36,6 +36,24 @@ internal static class BaselineReader
         return markLength > 0 && bomHandling is SnapshotBomHandling.PreserveBom ? Bom + text : text;
     }
 
+    /// <summary>Reads the whole file (<see cref="ReadAllBytesOnceAsync"/>), trying again for about one to two seconds while
+    /// that fails, as when another program has it open for itself: on Windows also another evaluation, in the instant after it
+    /// replaced the file. Access that is denied can pass too, so that is tried as long.</summary>
+    /// <param name="path">The file to read.</param>
+    /// <param name="cancellationToken">Cancellation token propagated to the file read.</param>
+    /// <returns>The bytes of the file.</returns>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
+    internal static async Task<byte[]> ReadAllBytesSharedAsync(string path, CancellationToken cancellationToken)
+    {
+        byte[] bytes = [];
+        await SnapshotEvaluator.RetryTransientAsync(
+            async () => bytes = await ReadAllBytesOnceAsync(path, cancellationToken).ConfigureAwait(false),
+            path,
+            cancellationToken).ConfigureAwait(false);
+        return bytes;
+    }
+
     /// <summary>
     /// Reads the whole file while allowing other evaluations to replace or delete it meanwhile. The default read
     /// shares the file for reading only, which on Windows makes another evaluation's replace-move of the same
@@ -44,7 +62,7 @@ internal static class BaselineReader
     /// <param name="path">The file to read.</param>
     /// <param name="cancellationToken">Cancellation token propagated to the file read.</param>
     /// <returns>The bytes of the file.</returns>
-    internal static async Task<byte[]> ReadAllBytesSharedAsync(string path, CancellationToken cancellationToken)
+    internal static async Task<byte[]> ReadAllBytesOnceAsync(string path, CancellationToken cancellationToken)
     {
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, useAsync: true);
         await using (stream.ConfigureAwait(false))

@@ -78,6 +78,72 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         }
     }
 
+    /// <summary>Evaluations of one name of which some match and others do not (tests that share a default name): the matching
+    /// ones delete the actual file while the others replace it, and each still reports its own result. Fewer rounds on
+    /// Windows, where each meeting costs a retry.</summary>
+    [Test]
+    public async Task ConcurrentMatchAndMismatch_OneName_EachReportsItsResult(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = CreateTempDirectory();
+        try
+        {
+            var paths = SnapshotFileResolver.ResolveByName(directory, "shared");
+            await File.WriteAllTextAsync(paths.ExpectedFilePath, "content\n", cancellationToken);
+            var turn = 0;
+
+            await RunConcurrentlyAsync(
+                async () =>
+                {
+                    var matches = int.IsEvenInteger(Interlocked.Increment(ref turn));
+                    var result = await SnapshotEvaluator.EvaluateAsync(matches ? "content\n" : "other\n", paths, SnapshotOptions.Default, acceptModeOverride: false, cancellationToken: cancellationToken);
+                    await Assert.That(result.Outcome).IsEqualTo(matches ? SnapshotMatchOutcome.Matched : SnapshotMatchOutcome.Mismatched);
+                },
+                rounds: OperatingSystem.IsWindows() ? Rounds : 20 * Rounds,
+                cancellationToken);
+
+            await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken)).IsEqualTo("content\n");
+            await Assert.That(Directory.GetFiles(directory, "*.tmp")).IsEmpty();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>Evaluations that accept other content each time while others compare with the same baseline: none fails. On
+    /// Windows a baseline that was just replaced can be in use for an instant, and the ones that compare read it again.</summary>
+    [Test]
+    public async Task ConcurrentAcceptAndCompare_ChangingBaseline_NoneFails(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = CreateTempDirectory();
+        try
+        {
+            var paths = SnapshotFileResolver.ResolveByName(directory, "changing");
+            await File.WriteAllTextAsync(paths.ExpectedFilePath, "content 0\n", cancellationToken);
+            var turn = 0;
+
+            await RunConcurrentlyAsync(
+                async () =>
+                {
+                    var current = Interlocked.Increment(ref turn);
+                    var accepts = int.IsEvenInteger(current);
+                    var result = await SnapshotEvaluator.EvaluateAsync(accepts ? $"content {current}\n" : "other\n", paths, SnapshotOptions.Default, acceptModeOverride: accepts, cancellationToken: cancellationToken);
+                    await Assert.That(result.Outcome).IsEqualTo(accepts ? SnapshotMatchOutcome.Accepted : SnapshotMatchOutcome.Mismatched);
+                },
+                rounds: Rounds,
+                cancellationToken);
+
+            await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken)).StartsWith("content ", StringComparison.Ordinal);
+            await Assert.That(Directory.GetFiles(directory, "*.tmp")).IsEmpty();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>Matching evaluations that delete a stale actual file at the same time all report the match.</summary>
     [Test]
     public async Task ConcurrentMatch_StaleActualFile_AllReportTheMatch(CancellationToken cancellationToken)
@@ -169,6 +235,42 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
 
             await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
             await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken)).IsEqualTo("new\n");
+        }
+        finally
+        {
+            await ReleaseAsync(holder);
+            if (evaluation is not null)
+            {
+                await Task.WhenAny(evaluation);
+                _ = evaluation.Exception;
+            }
+
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>The same for the read of the baseline, while another program has it open for itself.</summary>
+    [Test]
+    public async Task Match_BaselineInUseBriefly_SucceedsWhenReleased(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = CreateTempDirectory();
+        FileStream? holder = null;
+        Task<SnapshotResult>? evaluation = null;
+        try
+        {
+            var paths = SnapshotFileResolver.ResolveByName(directory, "in-use");
+            await File.WriteAllTextAsync(paths.ExpectedFilePath, "same\n", cancellationToken);
+
+            holder = new FileStream(paths.ExpectedFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            evaluation = SnapshotEvaluator.EvaluateAsync("same\n", paths, SnapshotOptions.Default, acceptModeOverride: false, cancellationToken: cancellationToken);
+            await Task.Delay(HoldMilliseconds, cancellationToken);
+            await holder.DisposeAsync();
+            holder = null;
+
+            var result = await evaluation;
+
+            await Assert.That(result.Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
         }
         finally
         {

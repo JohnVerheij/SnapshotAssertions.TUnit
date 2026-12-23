@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -296,7 +298,7 @@ internal sealed class DocumentBlockEvaluatorTests
     public async Task Accept_LockFileHeldBriefly_WaitsThenWrites(CancellationToken cancellationToken)
     {
         var path = await CreateDocumentAsync($"{Begin}\nold\n{End}\n", cancellationToken);
-        var holder = HoldLockFile(path);
+        var holder = await HoldLockFileAsync(path, cancellationToken);
         Task<DocumentBlockResult> evaluation;
         await using (holder)
         {
@@ -314,7 +316,7 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(await File.ReadAllTextAsync(path, cancellationToken)).IsEqualTo($"{Begin}\nnew\n{End}\n");
         // The lock file stays for the next evaluation: removing it after use would let two processes on a system with
         // advisory locks hold the lock at once.
-        await Assert.That(File.Exists(DocumentBlockEvaluator.LockFilePath(path))).IsTrue();
+        await Assert.That(File.Exists(await DocumentBlockEvaluator.LockFilePathAsync(path, cancellationToken))).IsTrue();
     }
 
     /// <summary>While the lock file stays held, an accepting evaluation keeps waiting (up to about 30 seconds) and stops
@@ -324,7 +326,7 @@ internal sealed class DocumentBlockEvaluatorTests
     public async Task Accept_LockFileHeldThroughout_WaitsUntilCanceled(CancellationToken cancellationToken)
     {
         var path = await CreateDocumentAsync($"{Begin}\nold\n{End}\n", cancellationToken);
-        var holder = HoldLockFile(path);
+        var holder = await HoldLockFileAsync(path, cancellationToken);
         await using (holder)
         {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -343,20 +345,19 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(accepted.Outcome).IsEqualTo(DocumentBlockOutcome.Accepted);
     }
 
-    /// <summary>The lock file is in the temporary folder's <c>SnapshotAssertions-&lt;user&gt;</c> folder (a temporary
-    /// folder can be shared between users), and two spellings of a path that differ only in case share it.</summary>
+    /// <summary>The lock file is in the process's lock folder, and two spellings of a path that differ only in case share
+    /// it.</summary>
     [Test]
     public async Task LockFilePath_SharedAcrossCase(CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var path = Path.Combine(Path.GetTempPath(), "Docs", "Manual.md");
 
-        var lockPath = DocumentBlockEvaluator.LockFilePath(path);
+        var lockPath = await DocumentBlockEvaluator.LockFilePathAsync(path, cancellationToken);
 
-        await Assert.That(lockPath).IsEqualTo(DocumentBlockEvaluator.LockFilePath(path.ToUpperInvariant()));
-        await Assert.That(Path.GetDirectoryName(lockPath)).IsEqualTo(Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + Environment.UserName));
+        await Assert.That(lockPath).IsEqualTo(await DocumentBlockEvaluator.LockFilePathAsync(path.ToUpperInvariant(), cancellationToken));
+        await Assert.That(Path.GetDirectoryName(lockPath)).IsEqualTo(await ExclusiveFileGate.LockFolderAsync(cancellationToken));
         await Assert.That(Path.GetFileName(lockPath)).Matches("^document-[0-9A-F]{32}\\.lock$");
-        await Assert.That(DocumentBlockEvaluator.LockFilePath(path + "x")).IsNotEqualTo(lockPath);
+        await Assert.That(await DocumentBlockEvaluator.LockFilePathAsync(path + "x", cancellationToken)).IsNotEqualTo(lockPath);
     }
 
     /// <summary>An empty block between the markers, the state a document has once the markers are added: the diff shows
@@ -467,7 +468,7 @@ internal sealed class DocumentBlockEvaluatorTests
         await Assert.That(exception!.Message).Contains("is a symbolic link");
         await Assert.That(new FileInfo(link).LinkTarget).IsEqualTo(target);
         await Assert.That(await File.ReadAllTextAsync(target, cancellationToken)).IsEqualTo($"{Begin}\nold\n{End}\n");
-        await Assert.That(File.Exists(DocumentBlockEvaluator.LockFilePath(link))).IsFalse();
+        await Assert.That(File.Exists(await DocumentBlockEvaluator.LockFilePathAsync(link, cancellationToken))).IsFalse();
         await Assert.That(missing.Outcome).IsEqualTo(DocumentBlockOutcome.BlockNotFound);
         await Assert.That(missing.Describe()).StartsWith("Document block not found: the document does not exist.");
     }
@@ -491,8 +492,8 @@ internal sealed class DocumentBlockEvaluatorTests
     {
         Skip.When(!OperatingSystem.IsWindows() && string.Equals(Environment.UserName, "root", StringComparison.Ordinal), "Root may open any file.");
         var path = await CreateDocumentAsync($"{Begin}\nold\n{End}\n", cancellationToken);
-        var lockPath = DocumentBlockEvaluator.LockFilePath(path);
-        using (HoldLockFile(path))
+        var lockPath = await DocumentBlockEvaluator.LockFilePathAsync(path, cancellationToken);
+        using (await HoldLockFileAsync(path, cancellationToken))
         {
             // Create the lock file, then release it.
         }
@@ -514,34 +515,557 @@ internal sealed class DocumentBlockEvaluatorTests
         }
     }
 
-    /// <summary>The lock folder is named after the account, else the <c>USER</c> variable, else <c>user</c>.</summary>
+    /// <summary>The lock folder in the temporary folder is named after the account, else the <c>USER</c> variable,
+    /// else <c>user</c>; the lock files are in the process's lock folder.</summary>
     [Test]
     public async Task LockFolder_NamedAfterTheUser(CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        await Assert.That(DocumentBlockEvaluator.UserName("alice", "bob")).IsEqualTo("alice");
-        await Assert.That(DocumentBlockEvaluator.UserName("", "bob")).IsEqualTo("bob");
-        await Assert.That(DocumentBlockEvaluator.UserName("", "")).IsEqualTo("user");
-        await Assert.That(DocumentBlockEvaluator.UserName("", null)).IsEqualTo("user");
-        await Assert.That(Path.GetFileName(Path.GetDirectoryName(DocumentBlockEvaluator.LockFilePath(Path.GetFullPath("doc.md")))))
-            .IsEqualTo("SnapshotAssertions-" + DocumentBlockEvaluator.UserName());
+        await Assert.That(ExclusiveFileGate.UserName("alice", "bob")).IsEqualTo("alice");
+        await Assert.That(ExclusiveFileGate.UserName("", "bob")).IsEqualTo("bob");
+        await Assert.That(ExclusiveFileGate.UserName("", "")).IsEqualTo("user");
+        await Assert.That(ExclusiveFileGate.UserName("", null)).IsEqualTo("user");
+        await Assert.That(ExclusiveFileGate.UserName()).IsNotEmpty();
+        await Assert.That(ExclusiveFileGate.TemporaryLockFolder("temporary", "alice")).IsEqualTo(Path.Combine("temporary", "SnapshotAssertions-alice"));
+        await Assert.That(Path.GetDirectoryName(await DocumentBlockEvaluator.LockFilePathAsync(Path.GetFullPath("doc.md"), cancellationToken))).IsEqualTo(await ExclusiveFileGate.LockFolderAsync(cancellationToken));
     }
 
-    /// <summary>A replacement that keeps failing (the target is a folder, on every platform) throws after the bounded
-    /// retries, and the temporary file is removed, so the document's folder holds nothing new.</summary>
+    /// <summary>On Linux and macOS the lock folders to try are in the user's cache folder: <c>$XDG_CACHE_HOME</c> when it
+    /// is an absolute path, then <c>.cache</c> of a home folder that is an absolute path other than the root; on Windows the
+    /// local application data folder when it is an absolute path.</summary>
     [Test]
-    public async Task WriteAtomic_ReplacementFails_RemovesTheTemporaryFile(CancellationToken cancellationToken)
+    public async Task LockFolders_InTheUsersCacheFolder(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var home = CreateTempDirectory();
+        var cache = Path.Combine(home, "c");
+
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, cache, home, null))).IsEqualTo(Path.Combine(cache, "SnapshotAssertions") + "|" + Path.Combine(home, ".cache", "SnapshotAssertions"));
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: false, "relative", home, null))).IsEqualTo(Path.Combine(home, ".cache", "SnapshotAssertions"));
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "relative", null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, "", "/", null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, "", null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: false, null, null, null)).IsEmpty();
+        await Assert.That(string.Join('|', ExclusiveFileGate.LockFolders(windows: true, cache, home, home))).IsEqualTo(Path.Combine(home, "SnapshotAssertions"));
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, "relative")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, "")).IsEmpty();
+        await Assert.That(ExclusiveFileGate.LockFolders(windows: true, cache, home, null)).IsEmpty();
+        await Assert.That(ExclusiveFileGate.DefaultTemporaryLockFolder()).IsEqualTo(Path.Combine(Path.GetTempPath(), "SnapshotAssertions-" + ExclusiveFileGate.UserName()));
+    }
+
+    /// <summary>The first lock folder that can be created and written is used; one that cannot (a read-only cache folder,
+    /// or a folder another user left behind) gives way to the next, and the temporary folder comes last.</summary>
+    [Test]
+    public async Task LockFolder_FirstWritableCandidate(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var tried = new List<string>();
+        var temporary = Path.Combine("tmp", "SnapshotAssertions-alice");
+
+        await Assert.That(await ExclusiveFileGate.ResolveLockFolderAsync(["a", "b"], () => temporary, Try)).IsEqualTo("a");
+        await Assert.That(await ExclusiveFileGate.ResolveLockFolderAsync(["a", "b"], () => temporary, folder => Fail(folder, "a", new UnauthorizedAccessException("Read-only.")))).IsEqualTo("b");
+        await Assert.That(await ExclusiveFileGate.ResolveLockFolderAsync(["a", "b"], () => temporary, static _ => Task.FromException(new IOException("A file.")))).IsEqualTo(temporary);
+        await Assert.That(await ExclusiveFileGate.ResolveLockFolderAsync([], () => temporary, Try)).IsEqualTo(temporary);
+        await Assert.That(await ExclusiveFileGate.ResolveLockFolderAsync(["a"], static () => throw new InvalidOperationException("Not needed."), static _ => Task.CompletedTask)).IsEqualTo("a");
+        await Assert.That(tried).IsEquivalentTo(["a"]);
+
+        Task Try(string folder)
+        {
+            tried.Add(folder);
+            return Task.CompletedTask;
+        }
+
+        static Task Fail(string folder, string failing, Exception exception)
+            => string.Equals(folder, failing, StringComparison.Ordinal) ? Task.FromException(exception) : Task.CompletedTask;
+    }
+
+    /// <summary>A lock folder is created, with the folders on its way that are missing, and with Unix file modes each
+    /// for its user only, whatever the umask, and written once to check it, leaving nothing behind.</summary>
+    [Test]
+    public async Task LockFolder_Ensure_LeavesNothingBehind(CancellationToken cancellationToken)
+    {
+        var cache = Path.Combine(CreateTempDirectory(), "cache");
+        var folder = Path.Combine(cache, "SnapshotAssertions");
+
+        await ExclusiveFileGate.EnsureLockFolderAsync(folder, cancellationToken);
+
+        await Assert.That(Directory.EnumerateFileSystemEntries(folder)).IsEmpty();
+        if (!OperatingSystem.IsWindows())
+        {
+            await Assert.That(File.GetUnixFileMode(cache)).IsEqualTo(PrivateFolder);
+            await Assert.That(File.GetUnixFileMode(folder)).IsEqualTo(PrivateFolder);
+        }
+    }
+
+    /// <summary>A lock folder is created for its user only and written once to check it, leaving nothing behind; in a
+    /// read-only cache folder it cannot be, so the next folder is used, and the temporary folder when none is left.</summary>
+    [Test]
+    public async Task LockFolder_ReadOnlyCacheFolder_UsesTheNextFolder(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            Skip.Test("Unix file modes, and a process that they bind.");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var writable = Path.Combine(CreateTempDirectory(), "SnapshotAssertions");
+        var readOnly = CreateTempDirectory();
+        File.SetUnixFileMode(readOnly, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var temporary = Path.Combine(CreateTempDirectory(), "SnapshotAssertions-alice");
+
+            var used = await ExclusiveFileGate.ResolveLockFolderAsync([Path.Combine(readOnly, "SnapshotAssertions"), writable], () => temporary, folder => ExclusiveFileGate.EnsureLockFolderAsync(folder, cancellationToken));
+            var fallback = await ExclusiveFileGate.ResolveLockFolderAsync([Path.Combine(readOnly, "SnapshotAssertions")], () => temporary, folder => ExclusiveFileGate.EnsureLockFolderAsync(folder, cancellationToken));
+
+            await Assert.That(used).IsEqualTo(writable);
+            await Assert.That(fallback).IsEqualTo(temporary);
+            await Assert.That(File.GetUnixFileMode(writable)).IsEqualTo(PrivateFolder);
+            await Assert.That(Directory.EnumerateFileSystemEntries(writable)).IsEmpty();
+        }
+        finally
+        {
+            File.SetUnixFileMode(readOnly, PrivateFolder);
+        }
+    }
+
+    /// <summary>With Unix file modes the lock folder, which holds copies of source files, is private: a new one is
+    /// created for its user only, and one that others can read or enter is made so.</summary>
+    [Test]
+    public async Task LockFolder_IsPrivate(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes (Windows: WindowsLockFolderTests).");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var created = Path.Combine(CreateTempDirectory(), "locks");
+        var shared = CreateTempDirectory();
+        File.SetUnixFileMode(shared, OpenFolder);
+
+        await ExclusiveFileGate.EnsureLockFolderAsync(created, cancellationToken);
+        await ExclusiveFileGate.EnsureLockFolderAsync(shared, cancellationToken);
+
+        await Assert.That(File.GetUnixFileMode(created)).IsEqualTo(PrivateFolder);
+        await Assert.That(File.GetUnixFileMode(shared)).IsEqualTo(PrivateFolder);
+    }
+
+    /// <summary>A lock folder that is a link is refused: the copies of source files would go where it points.</summary>
+    [Test]
+    public async Task LockFolder_LinkRefused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix symbolic links (Windows: WindowsLockFolderTests).");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var link = Path.Combine(CreateTempDirectory(), "locks");
+        Directory.CreateSymbolicLink(link, CreateTempDirectory());
+
+        var exception = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(link, cancellationToken)).Throws<IOException>();
+
+        await Assert.That(exception!.Message).Contains("is a link");
+    }
+
+    /// <summary>A lock folder that others can read and whose mode cannot be changed (the change is refused, or does
+    /// nothing, as on a file system without Unix file modes) is refused.</summary>
+    [Test]
+    public async Task LockFolder_ModeCannotBeChanged_Refused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes.");
+            return;
+        }
+
+        var refusing = CreateTempDirectory();
+        var ignoring = CreateTempDirectory();
+        File.SetUnixFileMode(refusing, OpenFolder);
+        File.SetUnixFileMode(ignoring, OpenFolder);
+        var user = await ExclusiveFileGate.UserIdAsync(ProcessStatus, cancellationToken);
+
+        var refused = await Assert.That(async () =>
+            {
+                // The guard again: the platform analyzer does not carry the one above into a lambda.
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(refusing, static (_, _) => throw new UnauthorizedAccessException("Not allowed."), user, null, cancellationToken);
+            }).Throws<IOException>();
+        var ignored = await Assert.That(async () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(ignoring, static (_, _) => { }, user, null, cancellationToken);
+            }).Throws<IOException>();
+
+        await Assert.That(refused!.Message).Contains("can be read or entered by other users, and its mode cannot be changed");
+        await Assert.That(refused.InnerException).IsTypeOf<UnauthorizedAccessException>();
+        await Assert.That(ignored!.Message).Contains("its mode cannot be changed");
+        await Assert.That(File.GetUnixFileMode(ignoring)).IsEqualTo(OpenFolder);
+    }
+
+    /// <summary>A lock folder of another user is refused before anything is written in it or its mode is changed, also
+    /// when this process could write in it (as the root user can in any folder).</summary>
+    [Test]
+    public async Task LockFolder_OfAnotherUser_RefusedBeforeAnyWrite(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes and owners.");
+            return;
+        }
+
         var folder = CreateTempDirectory();
-        var target = Path.Combine(folder, "document.md");
-        Directory.CreateDirectory(target);
+        File.SetUnixFileMode(folder, OpenFolder);
+        var other = await ExclusiveFileGate.UserIdAsync(ProcessStatus, cancellationToken) + 1;
 
-        var exception = await Assert.That(async () => await DocumentBlockEvaluator.WriteAtomicAsync(target, [1, 2, 3], cancellationToken))
-            .Throws<Exception>();
+        var exception = await Assert.That(async () =>
+            {
+                // The guard again: the platform analyzer does not carry the one above into a lambda.
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(folder, File.SetUnixFileMode, other, null, cancellationToken);
+            }).Throws<IOException>();
 
-        await Assert.That(exception is IOException or UnauthorizedAccessException).IsTrue();
-        await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([target]);
+        await Assert.That(exception!.Message).Contains("belongs to another user");
+        await Assert.That(File.GetUnixFileMode(folder)).IsEqualTo(OpenFolder);
+        await Assert.That(Directory.EnumerateFileSystemEntries(folder)).IsEmpty();
+    }
+
+    /// <summary>An access list that allows access refuses the lock folder: on a folder on its path, before any missing
+    /// folder is created, and on the lock folder itself; a reader that finds none lets it be used. The reader is a
+    /// stand-in here; on macOS the real one runs in <see cref="LockFolder_MacAccessLists"/>.</summary>
+    [Test]
+    public async Task LockFolder_AccessListThatAllows_Refused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes.");
+            return;
+        }
+
+        var holder = CreateTempDirectory();
+        var parent = CreateTempDirectory();
+        var existing = Path.Combine(parent, "locks");
+        Directory.CreateDirectory(existing, PrivateFolder);
+        var user = await ExclusiveFileGate.UserIdAsync(ProcessStatus, cancellationToken);
+
+        var beforeCreating = await Assert.That(async () =>
+            {
+                // The guard again: the platform analyzer does not carry the one above into a lambda.
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(Path.Combine(holder, "cache", "locks"), File.SetUnixFileMode, user, path => string.Equals(path, holder, StringComparison.Ordinal), cancellationToken);
+            }).Throws<IOException>();
+        var onItsPath = await Assert.That(async () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(existing, File.SetUnixFileMode, user, path => string.Equals(path, parent, StringComparison.Ordinal), cancellationToken);
+            }).Throws<IOException>();
+        var itself = await Assert.That(async () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                    await ExclusiveFileGate.EnsurePrivateFolderAsync(existing, File.SetUnixFileMode, user, path => string.Equals(path, existing, StringComparison.Ordinal), cancellationToken);
+            }).Throws<IOException>();
+        await ExclusiveFileGate.EnsurePrivateFolderAsync(existing, File.SetUnixFileMode, user, static _ => false, cancellationToken);
+
+        await Assert.That(beforeCreating!.Message).Contains($"is under '{holder}', whose access list allows access (an allow entry)");
+        await Assert.That(Directory.Exists(Path.Combine(holder, "cache"))).IsFalse();
+        await Assert.That(onItsPath!.Message).Contains($"is under '{parent}', whose access list allows access");
+        await Assert.That(itself!.Message).Contains($"The lock folder '{existing}' has an access list that allows access");
+    }
+
+    /// <summary>Without a reader (where the mode shows access lists, as on Linux) there is no access-list problem.</summary>
+    [Test]
+    public async Task LockFolder_AccessListProblem_WithoutAReader(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await Assert.That(ExclusiveFileGate.AccessListProblem("locks", ["locks", "holder"], null)).IsNull();
+        await Assert.That(ExclusiveFileGate.AccessListProblem("locks", ["locks", "holder"], static _ => false)).IsNull();
+    }
+
+    /// <summary>On macOS the access list of a folder is read: none, or one that only denies, allows nothing; one with an
+    /// allow entry refuses a lock folder under it; one that cannot be read throws.</summary>
+    [Test]
+    public async Task LockFolder_MacAccessLists(CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Skip.Test("Access lists of macOS.");
+            return;
+        }
+
+        var plain = CreateTempDirectory();
+        var denying = CreateTempDirectory();
+        var allowing = CreateTempDirectory();
+        var closed = CreateTempDirectory();
+        var inside = Path.Combine(closed, "inside");
+        Directory.CreateDirectory(inside, PrivateFolder);
+        try
+        {
+            await AddAccessEntryAsync(denying, "everyone deny delete", cancellationToken);
+            await AddAccessEntryAsync(allowing, "everyone allow list,search", cancellationToken);
+            File.SetUnixFileMode(closed, UnixFileMode.None);
+
+            await Assert.That(MacAccessLists.AllowsAccess(plain)).IsFalse();
+            await Assert.That(MacAccessLists.AllowsAccess(denying)).IsFalse();
+            await Assert.That(MacAccessLists.AllowsAccess(allowing)).IsTrue();
+            if (!Environment.IsPrivilegedProcess)
+            {
+                // The root user reads past a folder's mode, so only another user finds the list unreadable.
+                await Assert.That(() =>
+                    {
+                        if (OperatingSystem.IsMacOS())
+                            MacAccessLists.AllowsAccess(inside);
+                    }).Throws<IOException>().WithMessageContaining("cannot be read", StringComparison.Ordinal);
+            }
+            File.SetUnixFileMode(closed, PrivateFolder);
+            await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(denying, "locks"), cancellationToken);
+            var exception = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(allowing, "locks"), cancellationToken)).Throws<IOException>();
+
+            await Assert.That(exception!.Message).Contains($"is under '{allowing}', whose access list allows access");
+        }
+        finally
+        {
+            // A deny-delete entry binds the owner too, so the folders could not be removed after the test.
+            File.SetUnixFileMode(closed, PrivateFolder);
+            await RemoveAccessListAsync(denying);
+            await RemoveAccessListAsync(allowing);
+        }
+    }
+
+    /// <summary>A lock folder under a folder that others can write in without the sticky bit is refused, also further up
+    /// its path, before any missing folder is created, as another user could rename what that folder holds and put a
+    /// folder of their own in its place; with the sticky bit, as the temporary folder has, it is used, and so is one under
+    /// a link, by the folders the link leads to.</summary>
+    [Test]
+    public async Task LockFolder_UnderAFolderOthersCanChange_Refused(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes.");
+            return;
+        }
+
+        const UnixFileMode Shared = PrivateFolder | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+        var holder = CreateTempDirectory();
+        var existing = Path.Combine(holder, "existing");
+        Directory.CreateDirectory(existing, PrivateFolder);
+        var link = Path.Combine(CreateTempDirectory(), "link");
+        Directory.CreateSymbolicLink(link, CreateTempDirectory());
+        File.SetUnixFileMode(holder, Shared);
+
+        var inside = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(holder, "locks"), cancellationToken)).Throws<IOException>();
+        var further = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(existing, "locks"), cancellationToken)).Throws<IOException>();
+        var created = Directory.Exists(Path.Combine(holder, "locks")) || Directory.Exists(Path.Combine(existing, "locks"));
+        File.SetUnixFileMode(holder, Shared | UnixFileMode.StickyBit);
+        await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(holder, "cache", "locks"), cancellationToken);
+        await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(link, "locks"), cancellationToken);
+
+        await Assert.That(inside!.Message).Contains($"is under '{holder}', where another user could put a folder of their own in its place");
+        await Assert.That(further!.Message).Contains($"The lock folder '{Path.Combine(existing, "locks")}' is under '{holder}'");
+        await Assert.That(created).IsFalse();
+        await Assert.That(File.GetUnixFileMode(Path.Combine(holder, "cache", "locks"))).IsEqualTo(PrivateFolder);
+        await Assert.That(Directory.Exists(Path.Combine(link, "locks"))).IsTrue();
+    }
+
+    /// <summary>A link on the lock folder's path that leads, with <c>..</c>, from a folder reached through another link
+    /// is followed as the system follows it: from the folder the first link leads to, not by the text of the path.</summary>
+    [Test]
+    public async Task LockFolder_LinkWithParentStep_FollowedAsTheSystemDoes(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix links and file modes.");
+            return;
+        }
+
+        var root = CreateTempDirectory();
+        var user = Path.Combine(root, "real", "home", "u");
+        var shared = Path.Combine(root, "real", "shared", "cache");
+        // One level at a time, each for its user only whatever the umask, so that only the shared folder is open.
+        foreach (var level in new[] { "real", "real/home", "real/home/u", "real/shared", "real/shared/cache", "shared", "shared/cache" })
+            Directory.CreateDirectory(Path.Combine(root, level), PrivateFolder);
+        File.SetUnixFileMode(shared, PrivateFolder | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite);
+        Directory.CreateSymbolicLink(Path.Combine(root, "home"), Path.Combine("real", "home"));
+        Directory.CreateSymbolicLink(Path.Combine(user, ".cache"), Path.Combine("..", "..", "shared", "cache"));
+
+        var exception = await Assert.That(async () => await ExclusiveFileGate.EnsureLockFolderAsync(Path.Combine(root, "home", "u", ".cache", "locks"), cancellationToken)).Throws<IOException>();
+
+        await Assert.That(exception!.Message).Contains($"is under '{shared}'");
+    }
+
+    /// <summary>The folders on a path are the root and each folder passed, up to the folder reached; for a link, the link
+    /// and the folders on the way it leads, with <c>.</c> and <c>..</c> in its target followed as the system does (<c>..</c>
+    /// stays at the root), each once; a path through too many links is refused.</summary>
+    [Test]
+    public async Task LockFolder_FoldersOnPath(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix links without privileges.");
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var parent = CreateTempDirectory();
+        var target = CreateTempDirectory();
+        Directory.CreateDirectory(Path.Combine(target, "sub"), PrivateFolder);
+        var absolute = Path.Combine(parent, "absolute");
+        var relative = Path.Combine(parent, "relative");
+        var fromRoot = Path.Combine(parent, "fromRoot");
+        var loop = Path.Combine(parent, "loop");
+        Directory.CreateSymbolicLink(absolute, target);
+        Directory.CreateSymbolicLink(relative, "./" + Path.Combine("..", Path.GetFileName(target), "sub"));
+        Directory.CreateSymbolicLink(fromRoot, "/.." + target);
+        Directory.CreateSymbolicLink(loop, "loop");
+
+        var plain = ExclusiveFileGate.FoldersOnPath(parent);
+        var throughAbsolute = ExclusiveFileGate.FoldersOnPath(absolute);
+        var throughRelative = ExclusiveFileGate.FoldersOnPath(relative);
+        var throughRoot = ExclusiveFileGate.FoldersOnPath(fromRoot);
+
+        await Assert.That(plain[0]).IsEqualTo("/");
+        await Assert.That(plain[^1]).IsEqualTo(parent);
+        for (var folder = parent; folder is not null; folder = Path.GetDirectoryName(folder))
+            await Assert.That(plain).Contains(folder);
+        await Assert.That(throughAbsolute.TakeLast(2)).IsEquivalentTo([absolute, target]);
+        await Assert.That(throughRelative.TakeLast(3)).IsEquivalentTo([relative, target, Path.Combine(target, "sub")]);
+        await Assert.That(throughRoot[^1]).IsEqualTo(target);
+        await Assert.That(throughRelative.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(throughRelative.Count);
+        await Assert.That(() =>
+            {
+                // The guard again: the platform analyzer does not carry the one above into a lambda.
+                if (!OperatingSystem.IsWindows())
+                    ExclusiveFileGate.FoldersOnPath(loop);
+            }).Throws<IOException>().WithMessageContaining("passes through too many links", StringComparison.Ordinal);
+    }
+
+    /// <summary>A link is refused as a lock folder, and so is a folder of another user than this process's.</summary>
+    /// <param name="isLink">Whether the lock folder is a link.</param>
+    /// <param name="owner">The lock folder's owner ID.</param>
+    /// <param name="user">The process's user ID.</param>
+    /// <param name="expected">A part of the problem, or <see langword="null"/> for none.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(true, 1000, 1000, "is a link", DisplayName = "ForeignFolder_Link")]
+    [Arguments(false, 1000, 1000, null, DisplayName = "ForeignFolder_UsersOwnFolder")]
+    [Arguments(false, 0, 0, null, DisplayName = "ForeignFolder_RootUsersOwnFolder")]
+    [Arguments(false, 1000, 0, "belongs to another user", DisplayName = "ForeignFolder_RootUserInAnotherUsersFolder")]
+    [Arguments(false, 0, 1000, "belongs to another user", DisplayName = "ForeignFolder_UserInTheRootUsersFolder")]
+    [Arguments(false, 2000, 1000, "belongs to another user", DisplayName = "ForeignFolder_UserInAnotherUsersFolder")]
+    public async Task LockFolder_ForeignFolderProblem(bool isLink, int owner, int user, string? expected, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var problem = ExclusiveFileGate.ForeignFolderProblem("locks", new ExclusiveFileGate.FolderStatus(isLink, owner, PrivateFolder), user);
+
+        if (expected is null)
+            await Assert.That(problem).IsNull();
+        else
+            await Assert.That(problem).Contains(expected);
+    }
+
+    /// <summary>Each folder on the lock folder's path must belong to the user or the root user, and let only its owner
+    /// write in it unless it has the sticky bit; the owner of a folder with the sticky bit can still rename what is in
+    /// it. A link on the path must belong to the user or the root user, whatever its mode. Here the folder in the middle
+    /// of the path decides.</summary>
+    /// <param name="isLink">Whether the folder is a link.</param>
+    /// <param name="owner">The folder's owner ID.</param>
+    /// <param name="mode">Its mode, as an octal number.</param>
+    /// <param name="replaceable">Whether another user could replace the lock folder.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(false, 1000, "755", false, DisplayName = "Replaceable_UsersOwnFolder")]
+    [Arguments(false, 0, "755", false, DisplayName = "Replaceable_RootUsersFolder")]
+    [Arguments(false, 0, "1777", false, DisplayName = "Replaceable_StickyTemporaryFolder")]
+    [Arguments(false, 1000, "1777", false, DisplayName = "Replaceable_UsersOwnStickyFolder")]
+    [Arguments(true, 1000, "777", false, DisplayName = "Replaceable_UsersOwnLink")]
+    [Arguments(true, 0, "777", false, DisplayName = "Replaceable_RootUsersLink")]
+    [Arguments(false, 2000, "755", true, DisplayName = "Replaceable_AnotherUsersFolder")]
+    [Arguments(false, 2000, "1777", true, DisplayName = "Replaceable_AnotherUsersStickyFolder")]
+    [Arguments(true, 2000, "777", true, DisplayName = "Replaceable_AnotherUsersLink")]
+    [Arguments(false, 1000, "775", true, DisplayName = "Replaceable_GroupCanWrite")]
+    [Arguments(false, 1000, "757", true, DisplayName = "Replaceable_OthersCanWrite")]
+    [Arguments(false, 0, "777", true, DisplayName = "Replaceable_RootUsersFolderWithoutStickyBit")]
+    public async Task LockFolder_ReplaceableProblem(bool isLink, int owner, string mode, bool replaceable, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var safe = new ExclusiveFileGate.FolderStatus(false, 0, (UnixFileMode)Convert.ToInt32("755", 8));
+        var status = new ExclusiveFileGate.FolderStatus(isLink, owner, (UnixFileMode)Convert.ToInt32(mode, 8));
+
+        var problem = ExclusiveFileGate.ReplaceableProblem("/h\nx/a/locks", ["/h\nx/a", "/h\nx", "/"], [safe, status, safe], user: 1000);
+
+        if (replaceable)
+            await Assert.That(problem).IsEqualTo("The lock folder '/h\\nx/a/locks' is under '/h\\nx', where another user could put a folder of their own in its place. SnapshotAssertions keeps copies of source files in the lock folder, so it uses only one that no other user can reach: point XDG_CACHE_HOME (or, for the temporary folder, TMPDIR) to a folder of your own.");
+        else
+            await Assert.That(problem).IsNull();
+    }
+
+    /// <summary>The statuses are read without following a link at the end of a path: a folder of this process's user,
+    /// with the mode .NET reads, a link to it, and the root folder.</summary>
+    [Test]
+    public async Task LockFolder_ReadStatuses(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix file modes and owners.");
+            return;
+        }
+
+        var folder = CreateTempDirectory();
+        var link = Path.Combine(CreateTempDirectory(), "link");
+        Directory.CreateSymbolicLink(link, folder);
+
+        var statuses = await ExclusiveFileGate.ReadStatusesAsync([folder, link, "/"], cancellationToken);
+        var user = await ExclusiveFileGate.UserIdAsync(ProcessStatus, cancellationToken);
+
+        await Assert.That(statuses[0]).IsEqualTo(new ExclusiveFileGate.FolderStatus(false, user, File.GetUnixFileMode(folder)));
+        await Assert.That(statuses[1].IsLink).IsTrue();
+        await Assert.That(statuses[1].OwnerId).IsEqualTo(user);
+        await Assert.That(statuses[2].IsLink).IsFalse();
+    }
+
+    /// <summary>The process's user ID comes from the Linux status file, else (missing, or unreadable unless for the root
+    /// user, then empty) from the owner of a new folder in the temporary folder; each gives the owner of a folder this
+    /// process creates.</summary>
+    [Test]
+    public async Task LockFolder_UserId(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip.Test("Unix owners.");
+            return;
+        }
+
+        var unreadable = Path.Combine(CreateTempDirectory(), "status");
+        await File.WriteAllTextAsync(unreadable, "", cancellationToken);
+        File.SetUnixFileMode(unreadable, UnixFileMode.None);
+
+        var fromStatus = await ExclusiveFileGate.UserIdAsync(ProcessStatus, cancellationToken);
+        var withoutStatus = await ExclusiveFileGate.UserIdAsync(Path.Combine(CreateTempDirectory(), "missing"), cancellationToken);
+        var withUnreadableStatus = await ExclusiveFileGate.UserIdAsync(unreadable, cancellationToken);
+        var owner = (await ExclusiveFileGate.ReadStatusesAsync([CreateTempDirectory()], cancellationToken))[0].OwnerId;
+
+        await Assert.That(fromStatus).IsEqualTo(owner);
+        await Assert.That(withoutStatus).IsEqualTo(owner);
+        await Assert.That(withUnreadableStatus).IsEqualTo(owner);
+    }
+
+    /// <summary>The effective user ID is the second ID of the <c>Uid:</c> line, as a tar entry records it; none without a
+    /// readable line.</summary>
+    [Test]
+    public async Task LockFolder_EffectiveUserId(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await Assert.That(ExclusiveFileGate.EffectiveUserId(null)).IsNull();
+        await Assert.That(ExclusiveFileGate.EffectiveUserId(["Name:\ttest"])).IsNull();
+        await Assert.That(ExclusiveFileGate.EffectiveUserId(["Uid:\t1000"])).IsNull();
+        await Assert.That(ExclusiveFileGate.EffectiveUserId(["Uid:\ta\tb\tc\td"])).IsNull();
+        await Assert.That(ExclusiveFileGate.EffectiveUserId(["Name:\ttest", "Uid:\t1000\t1001\t1000\t1001", "Gid:\t5\t5\t5\t5"])).IsEqualTo(1001);
+        await Assert.That(ExclusiveFileGate.EffectiveUserId(["Uid: 0 4294967294 0 0"])).IsEqualTo(-2);
     }
 
     /// <summary>A document that does not exist: not found, also in accept mode, and nothing is created.</summary>
@@ -612,7 +1136,7 @@ internal sealed class DocumentBlockEvaluatorTests
         var exception = await Assert.That(async () => await DocumentBlockEvaluator.EvaluateAsync("a\n", path, Begin, End, true, cancellationToken))
             .Throws<InvalidDataException>();
 
-        await Assert.That(exception!.Message).Contains(path);
+        await Assert.That(exception!.Message).Contains(ExclusiveFileGate.LockKey(path));
         await Assert.That(exception.Message).Contains("not valid utf-8 text");
     }
 
@@ -630,7 +1154,7 @@ internal sealed class DocumentBlockEvaluatorTests
             var exception = await Assert.That(async () => await DocumentBlockEvaluator.EvaluateAsync("new\n", path, Begin, End, true, cancellationToken))
                 .Throws<UnauthorizedAccessException>();
 
-            await Assert.That(exception!.Message).Contains($"Access to the file '{path}' failed after repeated attempts");
+            await Assert.That(exception!.Message).Contains($"Access to the file '{ExclusiveFileGate.LockKey(path)}' failed after repeated attempts");
             await Assert.That(await File.ReadAllTextAsync(path, cancellationToken)).IsEqualTo($"{Begin}\nold\n{End}\n");
             await Assert.That(Directory.GetFiles(Path.GetDirectoryName(path)!).Length).IsEqualTo(1);
         }
@@ -722,12 +1246,11 @@ internal sealed class DocumentBlockEvaluatorTests
     /// <summary>Removes the temporary directories, and the lock files that accepting their documents left in the
     /// temporary folder (the evaluator keeps a document's lock file for the next evaluation).</summary>
     [After(Class)]
-    public static void DeleteTempDirectories(CancellationToken cancellationToken)
+    public static async Task DeleteTempDirectories(CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         foreach (var directory in TempDirectories)
         {
-            var lockPath = DocumentBlockEvaluator.LockFilePath(Path.Combine(directory, DocumentName));
+            var lockPath = await DocumentBlockEvaluator.LockFilePathAsync(Path.Combine(directory, DocumentName), cancellationToken);
             if (File.Exists(lockPath))
                 File.Delete(lockPath);
             Directory.Delete(directory, recursive: true);
@@ -750,9 +1273,9 @@ internal sealed class DocumentBlockEvaluatorTests
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
-    private static FileStream HoldLockFile(string documentPath)
+    private static async Task<FileStream> HoldLockFileAsync(string documentPath, CancellationToken cancellationToken)
     {
-        var lockPath = DocumentBlockEvaluator.LockFilePath(documentPath);
+        var lockPath = await DocumentBlockEvaluator.LockFilePathAsync(documentPath, cancellationToken);
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
         return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
@@ -767,12 +1290,61 @@ internal sealed class DocumentBlockEvaluatorTests
         return path;
     }
 
+    /// <summary>A folder its user may read, write and enter, and no one else.</summary>
+    private const UnixFileMode PrivateFolder = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    /// <summary>The file in which Linux shows a process's user IDs.</summary>
+    private const string ProcessStatus = "/proc/self/status";
+
+    /// <summary>A folder others may read and enter too.</summary>
+    private const UnixFileMode OpenFolder = PrivateFolder | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+
     private static string CreateTempDirectory()
     {
         var directory = Path.Combine(Path.GetTempPath(), "document-block-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        // For its user only, whatever the umask: a lock folder in it is used only when no one else can write in it. On
+        // Unix by the path the system resolves (on macOS /var is a link to /private/var), as the lock folder's checks
+        // name it.
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directory);
+        }
+        else
+        {
+            Directory.CreateDirectory(directory, PrivateFolder);
+            directory = ExclusiveFileGate.FoldersOnPath(directory)[^1];
+        }
+
         TempDirectories.Add(directory);
         return directory;
+    }
+
+    /// <summary>Adds an entry to the access list of a folder on macOS (<c>chmod +a</c>).</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="entry">The entry, such as <c>everyone allow list,search</c>.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    /// <returns>A task that completes when the entry is added.</returns>
+    private static Task AddAccessEntryAsync(string folder, string entry, CancellationToken cancellationToken)
+        => ChmodAsync(["+a", entry, folder], cancellationToken);
+
+    /// <summary>Removes the access list of a folder on macOS (<c>chmod -N</c>).</summary>
+    /// <param name="folder">The folder.</param>
+    /// <returns>A task that completes when the list is removed.</returns>
+    private static Task RemoveAccessListAsync(string folder) => ChmodAsync(["-N", folder], CancellationToken.None);
+
+    /// <summary>Runs <c>/bin/chmod</c> and throws when it fails.</summary>
+    /// <param name="arguments">Its arguments.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    /// <returns>A task that completes when chmod has exited.</returns>
+    private static async Task ChmodAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo("/bin/chmod");
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+        using var chmod = Process.Start(start) ?? throw new InvalidOperationException("chmod did not start.");
+        await chmod.WaitForExitAsync(cancellationToken);
+        if (chmod.ExitCode is not 0)
+            throw new InvalidOperationException($"chmod {string.Join(' ', arguments)} failed with exit code {chmod.ExitCode}.");
     }
 
     private static string Lf(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);

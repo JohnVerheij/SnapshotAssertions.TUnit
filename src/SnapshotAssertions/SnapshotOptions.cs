@@ -4,35 +4,33 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// Configuration for snapshot comparison: line-ending handling, BOM behavior, trailing
-/// whitespace, and trailing-newline policy. Strict by default; opt into normalization
-/// explicitly via the convenience presets or by mutating the properties directly.
+/// whitespace, and trailing-newline policy. Set the properties, or start from a preset.
 /// </summary>
 /// <remarks>
-/// The default options preserve the captured artifact as-is, with one minor exception: a
-/// leading byte-order mark is ignored
-/// (<see cref="BomHandling"/> defaults to <see cref="SnapshotBomHandling.StripBom"/>). All
-/// other content: line endings, per-line trailing whitespace, end-of-file trailing-newline
-/// state: is preserved. Cross-platform false positives (LF vs CRLF) are real but should be
-/// opted into via <see cref="LineEndingMode"/> (for example
-/// <see cref="SnapshotLineEndingMode.NormalizeToLF"/>) rather than silently normalized away.
-/// This matches the family-wide convention of explicit <c>StringComparison</c> on
-/// string-matching APIs.
+/// By default line breaks are normalized to LF (<see cref="LineEndingMode"/> is
+/// <see cref="SnapshotLineEndingMode.NormalizeToLF"/>), so CRLF, LF and a lone CR compare equal and accept mode
+/// writes LF; a checkout with other line endings does not fail. Per-line trailing whitespace and the end-of-file
+/// trailing-newline state are compared, and a leading byte-order mark is ignored
+/// (<see cref="BomHandling"/> defaults to <see cref="SnapshotBomHandling.StripBom"/>). Where the line endings are
+/// part of the contract, set <see cref="LineEndingMode"/> to <see cref="SnapshotLineEndingMode.Ordinal"/>:
+/// <c>SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal }</c>. Before 0.12.0 the
+/// default was <see cref="SnapshotLineEndingMode.Ordinal"/>.
 /// </remarks>
 public sealed record SnapshotOptions
 {
     /// <summary>
-    /// Strict defaults: line endings, per-line trailing whitespace and the trailing-newline state are
-    /// compared as they are; only a leading byte-order mark is ignored. Used when no options are passed to the
-    /// snapshot assertion entry points.
+    /// The defaults: line breaks normalized to LF (CRLF, LF and CR compare equal, and accept mode writes LF),
+    /// per-line trailing whitespace and the trailing-newline state compared, a leading byte-order mark ignored. Used
+    /// when no options are passed to the snapshot assertion entry points.
     /// </summary>
     public static SnapshotOptions Default { get; } = new();
 
     /// <summary>
-    /// Convenience preset for cross-platform tests: CRLF and CR become LF
-    /// (<see cref="LineEndingMode"/> is <see cref="SnapshotLineEndingMode.NormalizeToLF"/>) and the final newline is
-    /// ignored (<see cref="TrailingNewline"/> is <see cref="SnapshotTrailingNewline.Optional"/>). Every line break
-    /// still counts, so blank lines and where lines break are compared. BOM and per-line trailing-whitespace
-    /// handling remain at their strict defaults. Before 0.9.0 the preset removed line breaks altogether.
+    /// The defaults with the final newline ignored (<see cref="TrailingNewline"/> is
+    /// <see cref="SnapshotTrailingNewline.Optional"/>); line breaks are normalized to LF
+    /// (<see cref="LineEndingMode"/> is <see cref="SnapshotLineEndingMode.NormalizeToLF"/>), as by default. Every line
+    /// break still counts, so blank lines and where lines break are compared. BOM and per-line trailing-whitespace
+    /// handling stay at their defaults. Before 0.9.0 the preset removed line breaks altogether.
     /// </summary>
     public static SnapshotOptions NormalizedLineEndings { get; } = new()
     {
@@ -41,9 +39,11 @@ public sealed record SnapshotOptions
     };
 
     /// <summary>How line-ending differences between the actual content and the expected
-    /// baseline are handled. Defaults to <see cref="SnapshotLineEndingMode.Ordinal"/>
-    /// (no line-ending normalization).</summary>
-    public SnapshotLineEndingMode LineEndingMode { get; init; } = SnapshotLineEndingMode.Ordinal;
+    /// baseline are handled. Defaults to <see cref="SnapshotLineEndingMode.NormalizeToLF"/>: CRLF, LF and a lone CR
+    /// compare equal, and accept mode writes LF. Set <see cref="SnapshotLineEndingMode.Ordinal"/> to compare line
+    /// endings. (Before 0.12.0 the default was <see cref="SnapshotLineEndingMode.Ordinal"/>; the enum's own default
+    /// value, <c>default(SnapshotLineEndingMode)</c>, still is.)</summary>
+    public SnapshotLineEndingMode LineEndingMode { get; init; } = SnapshotLineEndingMode.NormalizeToLF;
 
     /// <summary>How a leading byte-order mark (U+FEFF) in the content is handled. Defaults to
     /// <see cref="SnapshotBomHandling.StripBom"/>: it is removed from both sides before comparison. Under

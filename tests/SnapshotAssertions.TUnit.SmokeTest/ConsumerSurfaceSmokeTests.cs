@@ -53,13 +53,38 @@ internal sealed class ConsumerSurfaceSmokeTests
     }
 
     /// <summary>Pins that <see cref="SnapshotOptions.Default"/> resolves for an external
-    /// consumer. Validates that the framework-agnostic core is reachable transitively.</summary>
+    /// consumer, with line endings ignored. Validates that the framework-agnostic core is reachable transitively.</summary>
     [Test]
     public async Task SnapshotOptionsDefaultResolvesForExternalConsumer(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var options = SnapshotOptions.Default;
-        await Assert.That(options.LineEndingMode).IsEqualTo(SnapshotLineEndingMode.Ordinal);
+        await Assert.That(options.LineEndingMode).IsEqualTo(SnapshotLineEndingMode.NormalizeToLF);
+    }
+
+    /// <summary>Pins that the hand-written <c>MatchesInlineSnapshot(expected)</c> entry point resolves for an external
+    /// consumer and compares with the literal, line endings ignored.</summary>
+    [Test]
+    public async Task MatchesInlineSnapshotResolvesAndPasses(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var value = "inline\r\n";
+
+        await Assert.That(value).MatchesInlineSnapshot("inline\n");
+    }
+
+    /// <summary>Pins that <see cref="Scrubbers.NamedNumbers(IEnumerable{string}, string)"/> resolves for an external
+    /// consumer and scrubs before an inline comparison.</summary>
+    [Test]
+    public async Task NamedNumbersScrubberResolvesAndPasses(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var value = "gc0=3 ws=4096B";
+
+        await Assert.That(value)
+            .MatchesInlineSnapshot("gc0=<count> ws=<bytes>B")
+            .WithScrubber(Scrubbers.NamedNumbers(["gc0"], "count"))
+            .WithScrubber(Scrubbers.NamedNumbers(["ws"], "bytes"));
     }
 
     private static readonly ConcurrentBag<string> TempDirectories = [];

@@ -24,7 +24,7 @@ For larger ideas (new entry points, breaking changes, cross-cutting refactors), 
 
 ## Code conventions
 
-- **Language version:** C# 14 (`<LangVersion>14.0</LangVersion>`). Use modern C# (collection expressions, primary constructors where appropriate, etc.).
+- **Language version:** C# 15 (`<LangVersion>15.0</LangVersion>`). Use modern C# (collection expressions, primary constructors where appropriate, etc.).
 - **Nullability:** enabled. All public APIs annotate nullability correctly.
 - **XML documentation:** required on every public type, member, and parameter.
 - **Argument validation:** public methods that take reference-type arguments use `ArgumentNullException.ThrowIfNull(...)` at the top of the body. Methods taking numeric arguments validate ranges with `ArgumentOutOfRangeException.ThrowIfNegative(...)` (or similar).
