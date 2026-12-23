@@ -911,24 +911,26 @@ that is neither the compiled text nor that text as accept mode rewrote it (edite
 older text) is refused rather than searched: rebuild and run again. Accept mode re-reads the file for each rewrite.
 The rest of the file keeps every byte, its encoding and its byte order mark (a source file is read as UTF-8, or as
 UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes through a temporary file in the same
-folder that then replaces the source file. The file keeps who can read it, and the temporary file lets no one in whom
-the source file did not let in when its access was last copied:
+folder that then replaces the source file. The file keeps who can read it:
 
-- on Windows it gets the source file's access rules before anything is written to it. Rules that the source file inherits
-  from another folder than its own (it is a link, or was moved there) become rules of its own, as can rules that change
-  while accept mode writes the file;
-- on Linux and macOS it is created for its user only. Before anything is written to it, it gets the source file's access
-  list, or none when the source file has none, so that the entries a folder passes on to a new file (a default access
-  list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the source file's mode
-  before it replaces the file. On Linux the list is closed until then: it lets no one in before the mode makes it an
-  exact copy. On macOS an inherited entry holds from the creation of the file until its access list is replaced, an
-  instant later: a user it lets in could open the file then, and keep it open;
-- when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
-  both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
-  cannot be copied, as in a rootless container that has no number for a user in the list;
-- the access is copied again just before each attempt to replace the source file (another process can block one for a
-  moment), so a change of it meanwhile is kept; only a change during that copy, or between it and the replacement (which
-  is when the content of the source file is checked once more), is not;
+- accept mode reads the source file's access first (its mode and access list on Linux and macOS, its access rules on
+  Windows), and the temporary file lets no one else in. It is created for its user only. On Linux and macOS it gets the
+  access once it is written; on Windows it gets the rules while it is empty, before anyone else can read or write it.
+  Rules that the source file inherits from another folder than its own (it is a link, or was moved there) become rules of
+  its own. A folder can let no one give a file rules of its own, as on some file servers: there a source file with the
+  folder's rules is replaced by one that has them too, and one with other rules is refused with an
+  `UnauthorizedAccessException`;
+- the access is read again once the temporary file is written, and just before each attempt to replace the source file
+  (another process can block one for a moment). When it is another one by then, accept mode starts over with a new
+  temporary file, and when that keeps happening it fails with an `IOException`. So a change of the access meanwhile is
+  kept; only one after the last read, when the content of the source file is checked once more and the file is replaced,
+  is not. Nor is a change noticed that is undone before the next read;
+- on macOS an entry that the folder passes on to new files holds from the creation of the temporary file until accept
+  mode removes it, before anything is written: a user it lets in could open the file in that instant, and keep it open;
+- when the new file gets a group other than the source file's (Linux, macOS), or a container has no number for the group,
+  the group and other users keep only what both had. On Linux a file with an access list is then its user's only, without
+  the list; so is one whose access list cannot be copied, as in a rootless container that has no number for a user in the
+  list;
 - on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
   not as the root user in a container, or that user can lose access to them.
 

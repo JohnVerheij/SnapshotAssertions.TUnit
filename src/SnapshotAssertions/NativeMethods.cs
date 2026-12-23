@@ -70,9 +70,17 @@ internal static class NativeMethods
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     internal static extern IntPtr AclInit(int count);
 
+    /// <summary>Writes an access list as text (<c>acl_to_text</c>).</summary>
+    /// <param name="list">The list.</param>
+    /// <param name="length">Zero: the text's length is not asked for.</param>
+    /// <returns>The null-terminated text, to free with <see cref="AclFree"/>, or zero on failure.</returns>
+    [DllImport(SystemLibrary, EntryPoint = "acl_to_text", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    internal static extern IntPtr AclToText(IntPtr list, IntPtr length);
+
     /// <summary>Frees an access list that <see cref="AclGetLink"/>, <see cref="AclGetFile"/> or <see cref="AclInit"/>
-    /// returned (<c>acl_free</c>).</summary>
-    /// <param name="item">The list.</param>
+    /// returned, or the text of one (<c>acl_free</c>).</summary>
+    /// <param name="item">The list or the text. Zero does nothing.</param>
     /// <returns>0 on success.</returns>
     [DllImport(SystemLibrary, EntryPoint = "acl_free")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

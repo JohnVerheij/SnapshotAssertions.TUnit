@@ -1,0 +1,267 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace SnapshotAssertions;
+
+/// <summary>
+/// One atomic write of a file (<see cref="AtomicFile"/>): a temporary file in its folder is written and then moved over it.
+/// The temporary name is a GUID alone, not the target's name with a suffix, so that a name close to the file system's limit
+/// for one name still gets a temporary file, and parallel writers of different files never meet on one.
+/// <para>
+/// A replacement gets the access of the file it replaces. That is read before the temporary file is created, again once it
+/// is written, and again just before each attempt to move it. When it is another one by then, also because the file is gone
+/// or there is one now, the temporary file is deleted and the write starts over with a new one: so a replacement never has
+/// a mix of two moments, and access that changes meanwhile is kept. Only a change after the last read is not.
+/// </para>
+/// <para>
+/// The temporary file of a file that exists lets no one in whom that file does not. It is created for its user only. On
+/// Linux and macOS it gets the access (<see cref="UnixReplacementAccess"/>) after it is written and the access is read
+/// again. On Windows it gets the access rules (<see cref="WindowsReplacementAccess"/>) while it is empty and before anyone
+/// else can read or write it; in a folder that lets no one set them it has the folder's from the start, and is used only when
+/// the file has the same. On macOS an entry that the folder passes on to new files holds from the creation of the
+/// temporary file until it is removed, before anything is written: whom it lets in could open the file in that instant,
+/// and keep it open. A file that does not exist gets the defaults of the folder and the process, as any new file does.
+/// </para>
+/// </summary>
+/// <param name="path">The full path of the file. For a link, the access is that of the file it leads to; the link itself
+/// becomes a file.</param>
+/// <param name="bytes">The file's new bytes.</param>
+/// <param name="keepAccess">Whether the file keeps the access of the file it replaces, or gets that of a new file.</param>
+/// <param name="replacing">The bytes the file was read with, which it must still hold just before it is replaced, or
+/// <see langword="null"/> to replace it whatever it holds, or write it when there is none. A change in the instant between
+/// that check and the replace is not seen.</param>
+/// <param name="created">Called with the path of each temporary file before its content is written; for tests.</param>
+/// <param name="move">Moves the temporary file over the file, or a stand-in in tests, such as one that fails at first.</param>
+internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool keepAccess, byte[]? replacing, Func<string, Task>? created, Action<string, string> move)
+{
+    /// <summary>How often a write starts at most. Two or three times is enough when the access changes once meanwhile; a file
+    /// whose access is another one each time is not replaced.</summary>
+    internal const int MaxStarts = 100;
+
+    /// <summary>The refusal for a file that changed while accept mode wrote it, with <c>{0}</c> for the file.</summary>
+    private static readonly CompositeFormat ChangedMeanwhile = CompositeFormat.Parse("The file '{0}' changed while accept mode was writing it, as when an editor saves it: nothing was written. Build and run the tests again.");
+
+    /// <summary>Whether the replacement gets a copy of the rules that the file inherits, as its folder passes on others
+    /// (Windows).</summary>
+    private bool _copyInherited;
+
+    /// <summary>Writes the file.</summary>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>A task that completes when the file is replaced.</returns>
+    /// <exception cref="IOException">The file changed since it was read, or its access keeps changing.</exception>
+    internal async Task RunAsync(CancellationToken cancellationToken)
+    {
+        for (var start = 0; start < MaxStarts; start++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await TryReplaceAsync(cancellationToken).ConfigureAwait(false))
+                return;
+        }
+
+        throw Changed();
+    }
+
+    /// <summary>Writes a temporary file and moves it over the file.</summary>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns><see langword="false"/> when the access of the file changed meanwhile: the write must start over.</returns>
+    /// <exception cref="IOException">The file changed since it was read.</exception>
+    private Task<bool> TryReplaceAsync(CancellationToken cancellationToken)
+    {
+        var temporaryPath = Path.Join(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
+        return OperatingSystem.IsWindows()
+            ? TryReplaceOnWindowsAsync(temporaryPath, cancellationToken)
+            : TryReplaceOnUnixAsync(temporaryPath, cancellationToken);
+    }
+
+    /// <summary>Writes a temporary file and moves it over the file, on Linux or macOS.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns><see langword="false"/> when the access of the file changed meanwhile.</returns>
+    /// <exception cref="IOException">The file changed since it was read.</exception>
+    [UnsupportedOSPlatform("windows")]
+    private async Task<bool> TryReplaceOnUnixAsync(string temporaryPath, CancellationToken cancellationToken)
+    {
+        var replaced = keepAccess ? await UnixReplacementAccess.OfAsync(path, cancellationToken).ConfigureAwait(false) : null;
+        ThrowIfGone(replaced is not null);
+
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.Asynchronous };
+        if (replaced is not null)
+            options.UnixCreateMode = UnixReplacementAccess.OwnerOnly;
+        var stream = new FileStream(temporaryPath, options);
+        await using (stream.ConfigureAwait(false))
+            return await OrDeleteAsync(temporaryPath, WriteAndMoveAsync, () => UnixReplacementAccess.TakeBack(path, stream.SafeFileHandle)).ConfigureAwait(false);
+
+        async Task<bool> WriteAndMoveAsync()
+        {
+            // An entry that the folder passes on: on Linux the mode keeps it closed, on macOS it holds whatever the mode is.
+            if (OperatingSystem.IsMacOS() && replaced is not null)
+                UnixAccessLists.RemoveOnMac(path, stream.SafeFileHandle);
+            await FillAsync(stream, temporaryPath, cancellationToken).ConfigureAwait(false);
+
+            return await IsUnchangedAsync().ConfigureAwait(false)
+                && (replaced is not { } access || await access.TryGiveAsync(path, temporaryPath, stream.SafeFileHandle, cancellationToken).ConfigureAwait(false))
+                && await TryMoveAsync(temporaryPath, IsUnchangedAsync, cancellationToken).ConfigureAwait(false);
+        }
+
+        async Task<bool> IsUnchangedAsync()
+            => !keepAccess || await UnixReplacementAccess.OfAsync(path, cancellationToken).ConfigureAwait(false) == replaced;
+    }
+
+    /// <summary>Writes a temporary file and moves it over the file, on Windows.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns><see langword="false"/> when the access rules of the file changed meanwhile, or the temporary file must get a
+    /// copy of them.</returns>
+    /// <exception cref="IOException">The file changed since it was read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The access rules of the file cannot be kept.</exception>
+    [SupportedOSPlatform("windows")]
+    private Task<bool> TryReplaceOnWindowsAsync(string temporaryPath, CancellationToken cancellationToken)
+    {
+        var access = new WindowsReplacementAccess(path, temporaryPath, keepAccess);
+        ThrowIfGone(access.FileExists);
+        return OrDeleteAsync(temporaryPath, WriteAndMoveAsync, access.TakeBack);
+
+        async Task<bool> WriteAndMoveAsync()
+        {
+            var stream = access.Create();
+            await using (stream.ConfigureAwait(false))
+            {
+                if (!access.TryGive(_copyInherited))
+                {
+                    _copyInherited = true;
+                    return false;
+                }
+
+                await FillAsync(stream, temporaryPath, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged()), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Runs an attempt to replace the file, and deletes its temporary file unless that replaced the file.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <param name="attempt">The attempt: returns <see langword="false"/> when the write must start over.</param>
+    /// <param name="takeBack">Takes the access back that the temporary file got.</param>
+    /// <returns>What the attempt returned.</returns>
+    /// <exception cref="IOException">The attempt failed, or the temporary file cannot be deleted: starting over would leave
+    /// one more each time.</exception>
+    private static async Task<bool> OrDeleteAsync(string temporaryPath, Func<Task<bool>> attempt, Action takeBack)
+    {
+        bool replaced;
+        try
+        {
+            replaced = await attempt().ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                await DeleteAsync(temporaryPath, takeBack).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Why the attempt failed says more than that its temporary file is still there.
+            }
+
+            throw;
+        }
+
+        if (!replaced)
+            await DeleteAsync(temporaryPath, takeBack).ConfigureAwait(false);
+        return replaced;
+    }
+
+    /// <summary>Deletes a temporary file, trying again while another process, such as a virus scanner, holds it. Only when its
+    /// access does not let its user delete it, that is taken back first: the delete can work while a change of the access does
+    /// not, as on a file share that knows its user by another name.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <param name="takeBack">Takes the access back that it got.</param>
+    /// <returns>A task that completes when it is deleted.</returns>
+    /// <exception cref="IOException">It cannot be deleted.</exception>
+    private static async Task DeleteAsync(string temporaryPath, Action takeBack)
+    {
+        if (!File.Exists(temporaryPath))
+            return;
+
+        await SnapshotEvaluator.RetryTransientAsync(
+            () =>
+            {
+                try
+                {
+                    File.Delete(temporaryPath);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    takeBack();
+                    File.Delete(temporaryPath);
+                }
+            },
+            temporaryPath,
+            CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>Writes the content to the temporary file.</summary>
+    /// <param name="stream">The temporary file, open.</param>
+    /// <param name="temporaryPath">Its path.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>A task that completes when the content is written.</returns>
+    private async Task FillAsync(FileStream stream, string temporaryPath, CancellationToken cancellationToken)
+    {
+        if (created is not null)
+            await created(temporaryPath).ConfigureAwait(false);
+        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Moves the written temporary file over the file, trying again while another process blocks that. The access and
+    /// the content of the file are checked before each attempt: both can change while the move is blocked.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <param name="isUnchanged">Returns whether the access of the file is still the one that the temporary file has.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns><see langword="false"/> when the access is another one.</returns>
+    /// <exception cref="IOException">The file changed since it was read.</exception>
+    private async Task<bool> TryMoveAsync(string temporaryPath, Func<Task<bool>> isUnchanged, CancellationToken cancellationToken)
+    {
+        var unchanged = false;
+        var holds = true;
+        await SnapshotEvaluator.RetryTransientAsync(
+            async () =>
+            {
+                unchanged = await isUnchanged().ConfigureAwait(false);
+                holds = !unchanged || replacing is null || await HoldsAsync(replacing, cancellationToken).ConfigureAwait(false);
+                if (unchanged && holds)
+                    move(temporaryPath, path);
+            },
+            path,
+            cancellationToken).ConfigureAwait(false);
+        return holds ? unchanged : throw Changed();
+    }
+
+    /// <summary>Returns whether the file holds the given bytes. The read shares the file with every other use, so that it
+    /// neither fails on a file that an editor has open nor makes the editor's save fail.</summary>
+    /// <param name="expected">The bytes.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns><see langword="true"/> when it holds exactly these bytes.</returns>
+    private async Task<bool> HoldsAsync(byte[] expected, CancellationToken cancellationToken)
+        => (await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(expected);
+
+    /// <summary>Refuses a file that was read and is gone, before anything is written: a temporary file with the defaults of a
+    /// new file could show the content to more users than the file did.</summary>
+    /// <param name="exists">Whether the file exists.</param>
+    /// <exception cref="IOException">The file is gone.</exception>
+    private void ThrowIfGone(bool exists)
+    {
+        if (!exists && replacing is not null)
+            throw Changed();
+    }
+
+    /// <summary>Returns the exception for a file that changed while accept mode was writing it.</summary>
+    /// <returns>The exception.</returns>
+    private IOException Changed() => new(string.Format(CultureInfo.InvariantCulture, ChangedMeanwhile, MessageText.EscapeLineBreaks(path)));
+}
