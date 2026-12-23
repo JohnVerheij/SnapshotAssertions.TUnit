@@ -54,8 +54,9 @@ public static class DocumentBlockEvaluator
     /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link,
     /// the lock folder fails its checks, or the document changed while accept mode was writing it (an editor saved
     /// it).</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts, for the
-    /// replacement), the lock file or the lock folder was refused.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts), the lock
+    /// file or the lock folder was refused; or, in accept mode on Windows, the new file cannot get the document's access
+    /// rules.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static Task<DocumentBlockResult> EvaluateAsync(
         string actualBlock,
@@ -88,8 +89,9 @@ public static class DocumentBlockEvaluator
     /// held by another process for the whole wait (about 30 seconds); or, in accept mode, the document is a symbolic link,
     /// the lock folder fails its checks, or the document changed while accept mode was writing it (an editor saved
     /// it).</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts, for the
-    /// replacement), the lock file or the lock folder was refused.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the document (after repeated attempts), the lock
+    /// file or the lock folder was refused; or, in accept mode on Windows, the new file cannot get the document's access
+    /// rules.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async Task<DocumentBlockResult> EvaluateAsync(
         string actualBlock,

@@ -1384,8 +1384,11 @@ internal sealed class AtomicFileTests
                 throw new IOException("used by another process");
             }, ct)).Throws<IOException>().WithMessageContaining("changed while accept mode was writing it", StringComparison.Ordinal);
 
-            await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path]);
             await Assert.That(OperatingSystem.IsWindows() ? Access(temporary!) : OctalText(File.GetUnixFileMode(temporary!))).IsEqualTo(before);
+
+            // On a file share the name of a deleted file stays until no one has the file open.
+            temporary!.Dispose();
+            await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path]);
         }
         finally
         {
@@ -1542,6 +1545,44 @@ internal sealed class AtomicFileTests
             await Assert.That(Access(path)).IsEqualTo(before);
             await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo(sameRules ? "new" : "old");
             await Assert.That(Directory.GetFileSystemEntries(limited.FullName)).IsEquivalentTo([path]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>In such a folder the temporary file lets in whom the folder does, who can also move it away. Nothing is written
+    /// to it before the file turns out to let in the same: a refused write leaves no content that they can read.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Replace_NoRightToSetRules_RefusedBeforeItIsWritten(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var limited = Directory.CreateDirectory(Path.Combine(folder, "limited"));
+            var other = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(other, "old", ct);
+            LetNoOneSetRules(limited);
+            var path = Path.Combine(limited.FullName, "Tests.cs");
+            var taken = Path.Combine(limited.FullName, "taken.cs");
+            File.Move(other, path);
+
+            await Assert.That(async () => await ReplaceAsync(path, replacing: null, created: temporaryPath =>
+            {
+                File.Move(temporaryPath, taken);
+                return Task.CompletedTask;
+            }, Move, ct)).Throws<UnauthorizedAccessException>().WithMessageContaining("cannot be kept", StringComparison.Ordinal);
+
+            await Assert.That(await File.ReadAllTextAsync(taken, ct)).IsEmpty();
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("old");
         }
         finally
         {
@@ -1714,10 +1755,7 @@ internal sealed class AtomicFileTests
         static void AllowNoDelete(DirectoryInfo folder, FileInfo file)
         {
             using var identity = WindowsIdentity.GetCurrent();
-            var folderAccess = new DirectorySecurity();
-            folderAccess.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            folderAccess.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.Modify, AccessControlType.Allow));
-            folder.SetAccessControl(folderAccess);
+            LetNoOneDelete(folder);
             var access = new FileSecurity();
             access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.Read | FileSystemRights.Write, AccessControlType.Allow));
@@ -1750,14 +1788,98 @@ internal sealed class AtomicFileTests
             await using (stream)
             {
                 var itsUsersOnly = IsItsUsersOnly(temporaryPath);
-                access.Give(stream);
+                var given = access.TryGive(stream);
 
+                await Assert.That(given).IsTrue();
                 await Assert.That(EveryoneReads(path)).IsTrue();
                 await Assert.That(Access(temporaryPath)).IsEqualTo(Access(path));
                 await Assert.That(itsUsersOnly).IsTrue();
 
                 access.TakeBack(stream);
-                await Assert.That(IsItsUsersOnly(temporaryPath)).IsTrue();
+                await Assert.That(IsItsUsersOnly(temporaryPath, orItsOwners: true)).IsTrue();
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>On a file server that knows this process's user by another name, the rule for that user lets no one in. Its
+    /// user can delete the temporary file there all the same, as its owner, once the rules are taken back.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task TakeBack_UserKnownByAnotherName_CanDelete(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            var temporaryPath = Path.Combine(folder, "temporary.tmp");
+            await File.WriteAllTextAsync(path, "old", ct);
+            LetNoOneDelete(new DirectoryInfo(folder));
+            var access = new WindowsReplacementAccess(path, temporaryPath, keep: true);
+
+            var stream = access.Create();
+            await using (stream)
+            {
+                RemoveItsUser(new FileInfo(temporaryPath));
+                await Assert.That(() => File.Delete(temporaryPath)).Throws<UnauthorizedAccessException>();
+
+                access.TakeBack(stream);
+                RemoveItsUser(new FileInfo(temporaryPath));
+                File.Delete(temporaryPath);
+            }
+
+            await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path]);
+        }
+        finally
+        {
+            PassNoRulesOn(new DirectoryInfo(folder));
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>A temporary file with the rules of its folder keeps them when a write fails: there are none to take back. It has
+    /// them as the folder lets no one give a file others, or as there was no file to replace.</summary>
+    /// <param name="replaces">Whether there is a file to replace.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TakeBack_RulesOfFolder_AsTheyAre(bool replaces, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var limited = Directory.CreateDirectory(Path.Combine(folder, "limited"));
+            LetNoOneSetRules(limited);
+            var path = Path.Combine(limited.FullName, "Tests.cs");
+            var temporaryPath = Path.Combine(limited.FullName, "temporary.tmp");
+            if (replaces)
+                await File.WriteAllTextAsync(path, "old", ct);
+            var access = new WindowsReplacementAccess(path, temporaryPath, keep: true);
+
+            var stream = access.Create();
+            await using (stream)
+            {
+                var before = Access(temporaryPath);
+                access.TakeBack(stream);
+
+                await Assert.That(access.HasRulesOfFolder).IsEqualTo(replaces);
+                await Assert.That(Access(temporaryPath)).IsEqualTo(before);
             }
         }
         finally
@@ -2040,6 +2162,30 @@ internal sealed class AtomicFileTests
         folder.SetAccessControl(access);
     }
 
+    /// <summary>Gives a folder rules that let its user add files, but not delete one that does not allow it itself
+    /// (Windows).</summary>
+    /// <param name="folder">The folder.</param>
+    [SupportedOSPlatform("windows")]
+    private static void LetNoOneDelete(DirectoryInfo folder)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var access = new DirectorySecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.Modify, AccessControlType.Allow));
+        folder.SetAccessControl(access);
+    }
+
+    /// <summary>Removes the rules for this process's user from a file's (Windows).</summary>
+    /// <param name="file">The file.</param>
+    [SupportedOSPlatform("windows")]
+    private static void RemoveItsUser(FileInfo file)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var access = ReadRules(file.FullName);
+        access.PurgeAccessRules(identity.User!);
+        file.SetAccessControl(access);
+    }
+
     /// <summary>Gives a folder a rule that lets everyone read the files in it (Windows).</summary>
     /// <param name="folder">The folder.</param>
     [SupportedOSPlatform("windows")]
@@ -2066,13 +2212,13 @@ internal sealed class AtomicFileTests
         folder.SetAccessControl(access);
     }
 
-    /// <summary>Gives a file rules that let its user read and write it, but not read its rules, also as its owner
+    /// <summary>Gives a file rules that let its user read, write and delete it, but not read its rules, also as its owner
     /// (Windows).</summary>
     /// <param name="file">The file.</param>
     [SupportedOSPlatform("windows")]
     private static void HideRules(FileInfo file)
     {
-        const FileSystemRights Content = FileSystemRights.ReadData | FileSystemRights.WriteData | FileSystemRights.ReadAttributes;
+        const FileSystemRights Content = FileSystemRights.ReadData | FileSystemRights.WriteData | FileSystemRights.ReadAttributes | FileSystemRights.Delete;
         using var identity = WindowsIdentity.GetCurrent();
         var access = new FileSecurity();
         access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -2127,9 +2273,10 @@ internal sealed class AtomicFileTests
 
     /// <summary>Returns whether a file's rules name this process's user only, and none are inherited (Windows).</summary>
     /// <param name="file">The file.</param>
+    /// <param name="orItsOwners">Whether they may name the owner of the file too, whoever that is.</param>
     /// <returns><see langword="true"/> when they do.</returns>
     [SupportedOSPlatform("windows")]
-    private static bool IsItsUsersOnly(string file)
+    private static bool IsItsUsersOnly(string file, bool orItsOwners = false)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User;
@@ -2137,7 +2284,7 @@ internal sealed class AtomicFileTests
         return rules.AreAccessRulesProtected
             && rules.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
                 .OfType<FileSystemAccessRule>()
-                .All(rule => rule.IdentityReference == user);
+                .All(rule => rule.IdentityReference == user || (orItsOwners && string.Equals(rule.IdentityReference.Value, OwnerRights, StringComparison.Ordinal)));
     }
 
     /// <summary>Gives a file a mode (Linux, macOS).</summary>

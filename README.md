@@ -920,7 +920,7 @@ folder that then replaces the source file. The file keeps who can read it:
   try again, as the comparisons of this package do;
 - on Windows rules that the source file inherits stay inherited. A folder can let no one give a file rules of its own, as
   on some file servers: there a source file with the folder's rules is replaced by one that has them too, and one with
-  other rules is refused with an `UnauthorizedAccessException`;
+  other rules is refused with an `UnauthorizedAccessException`, before anything is written;
 - the access is read again once the temporary file is written, and just before each attempt to replace the source file
   (another process can block one for a moment). When it is another one by then, accept mode starts over with a new
   temporary file, and when that keeps happening, or the source file is gone, it fails with an `IOException`. So a change of

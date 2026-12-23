@@ -36,12 +36,14 @@ internal static class BaselineReader
         return markLength > 0 && bomHandling is SnapshotBomHandling.PreserveBom ? Bom + text : text;
     }
 
-    /// <summary>Reads the whole file (<see cref="ReadAllBytesOnceAsync"/>), trying again while another program has it open for
-    /// itself: on Windows also another evaluation, in the instant after it replaced the file.</summary>
+    /// <summary>Reads the whole file (<see cref="ReadAllBytesOnceAsync"/>), trying again for about one to two seconds while
+    /// that fails, as when another program has it open for itself: on Windows also another evaluation, in the instant after it
+    /// replaced the file. Access that is denied can pass too, so that is tried as long.</summary>
     /// <param name="path">The file to read.</param>
     /// <param name="cancellationToken">Cancellation token propagated to the file read.</param>
     /// <returns>The bytes of the file.</returns>
     /// <exception cref="IOException">The file cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     internal static async Task<byte[]> ReadAllBytesSharedAsync(string path, CancellationToken cancellationToken)
     {
         byte[] bytes = [];

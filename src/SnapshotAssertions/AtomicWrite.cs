@@ -25,10 +25,10 @@ namespace SnapshotAssertions;
 /// <see cref="WindowsReplacementAccess"/>). On Windows it also stays open until it replaced the file, and no one else can open
 /// it to read or write it before that, whatever its rules are or its folder passes on; who opens the file in the instant
 /// after the replacement can be refused and must try again. In a Windows folder that lets no one set access rules it has the
-/// folder's from the start, and is used only when the file has the same. On macOS an entry that the folder passes on to new
-/// files holds from the creation of the temporary file until it is removed, before anything is written: whom it lets in could
-/// open the file in that instant, and keep it open. A file that does not exist gets the defaults of the folder and the
-/// process, as any new file does.
+/// folder's from the start, and nothing is written to it unless the file has the same. On macOS an entry that the folder
+/// passes on to new files holds from the creation of the temporary file until it is removed, before anything is written: whom
+/// it lets in could open the file in that instant, and keep it open. A file that does not exist gets the defaults of the folder
+/// and the process, as any new file does.
 /// </para>
 /// </summary>
 /// <param name="path">The full path of the file. For a link, the access is that of the file it leads to; the link itself
@@ -103,7 +103,8 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
             // An entry that the folder passes on: on Linux the mode keeps it closed, on macOS it holds whatever the mode is.
             if (OperatingSystem.IsMacOS() && replaced is not null)
                 UnixAccessLists.RemoveOnMac(path, stream.SafeFileHandle);
-            await FillAsync(stream, temporaryPath, cancellationToken).ConfigureAwait(false);
+            await ReportCreatedAsync(temporaryPath).ConfigureAwait(false);
+            await FillAsync(stream, cancellationToken).ConfigureAwait(false);
 
             return await IsUnchangedAsync().ConfigureAwait(false)
                 && (replaced is not { } access || await access.TryGiveAsync(path, temporaryPath, stream.SafeFileHandle, cancellationToken).ConfigureAwait(false))
@@ -132,12 +133,16 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
 
         async Task<bool> WriteAndMoveAsync()
         {
-            await FillAsync(stream, temporaryPath, cancellationToken).ConfigureAwait(false);
-            if (!access.IsUnchanged(stream))
-                return false;
+            await ReportCreatedAsync(temporaryPath).ConfigureAwait(false);
 
-            access.Give(stream);
-            return await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged(stream)), cancellationToken).ConfigureAwait(false);
+            // The folder's rules can let someone in whom the file does not. Who may delete the temporary file can move it away
+            // too, and then has what is written to it.
+            if (access.HasRulesOfFolder && !access.TryGive(stream))
+                return false;
+            await FillAsync(stream, cancellationToken).ConfigureAwait(false);
+
+            return access.TryGive(stream)
+                && await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged(stream)), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -203,15 +208,17 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
             CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>Tells a test that a temporary file is created.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <returns>A task that completes when the test has done what it does then.</returns>
+    private Task ReportCreatedAsync(string temporaryPath) => created is null ? Task.CompletedTask : created(temporaryPath);
+
     /// <summary>Writes the content to the temporary file.</summary>
     /// <param name="stream">The temporary file, open.</param>
-    /// <param name="temporaryPath">Its path.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the content is written.</returns>
-    private async Task FillAsync(FileStream stream, string temporaryPath, CancellationToken cancellationToken)
+    private async Task FillAsync(FileStream stream, CancellationToken cancellationToken)
     {
-        if (created is not null)
-            await created(temporaryPath).ConfigureAwait(false);
         await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -43,8 +43,9 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link; in
     /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), the lock
     /// folder fails its checks, or the file changed while accept mode was writing it (an editor saved it).</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the source file, the lock file or the lock folder was
-    /// refused.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the source file (after repeated attempts), the lock
+    /// file or the lock folder was refused; or, in accept mode on Windows, the new file cannot get the source file's access
+    /// rules.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static Task<InlineSnapshotResult> EvaluateAsync(
         string actualContent, InlineSnapshotSite site, SnapshotOptions options, CancellationToken cancellationToken = default)
@@ -72,8 +73,9 @@ public static class InlineSnapshotEvaluator
     /// <exception cref="System.IO.IOException">The source file cannot be read or replaced, or is a symbolic link; in
     /// accept mode, another process held the source file's lock file for the whole wait (about 30 seconds), the lock
     /// folder fails its checks, or the file changed while accept mode was writing it (an editor saved it).</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the source file, the lock file or the lock folder was
-    /// refused.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the source file (after repeated attempts), the lock
+    /// file or the lock folder was refused; or, in accept mode on Windows, the new file cannot get the source file's access
+    /// rules.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async Task<InlineSnapshotResult> EvaluateAsync(
         string actualContent, InlineSnapshotSite site, SnapshotOptions options, bool acceptMode, CancellationToken cancellationToken = default)

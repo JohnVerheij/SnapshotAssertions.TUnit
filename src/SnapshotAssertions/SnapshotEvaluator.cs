@@ -47,9 +47,11 @@ public static class SnapshotEvaluator
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
     /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
-    /// and a missing drive fail at once with their own exception.</exception>
+    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline that was deleted or whose
+    /// access kept changing while it was written.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
-    /// same retries; its message names the file.</exception>
+    /// same retries; its message names the file. Or, in accept mode on Windows, the new file cannot get the baseline's access
+    /// rules, which fails at once.</exception>
     /// <exception cref="System.Text.EncoderFallbackException">A snapshot file is written (a baseline in accept mode, or the
     /// <c>.actual</c> file of a mismatch) with text that holds half a surrogate pair, which UTF-8 cannot hold.</exception>
     public static Task<SnapshotResult> EvaluateAsync(
@@ -82,9 +84,11 @@ public static class SnapshotEvaluator
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
     /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
-    /// and a missing drive fail at once with their own exception.</exception>
+    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline that was deleted or whose
+    /// access kept changing while it was written.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
-    /// same retries; its message names the file.</exception>
+    /// same retries; its message names the file. Or, in accept mode on Windows, the new file cannot get the baseline's access
+    /// rules, which fails at once.</exception>
     /// <exception cref="System.Text.EncoderFallbackException">A snapshot file is written (a baseline in accept mode, or the
     /// <c>.actual</c> file of a mismatch) with text that holds half a surrogate pair, which UTF-8 cannot hold.</exception>
     public static async Task<SnapshotResult> EvaluateAsync(
@@ -197,8 +201,9 @@ public static class SnapshotEvaluator
     }
 
     /// <summary>Writes the actual output of a failing test atomically, as UTF-8 without a byte order mark. It is a new file
-    /// each time, as the one of an earlier run is deleted once the test passes: so nothing about that one can keep the
-    /// test from reporting its result.</summary>
+    /// each time, as the one of an earlier run is deleted once the test passes: so a test also reports its result when a new
+    /// file cannot get the access rules of that one. One that cannot be replaced, such as a read-only file on Windows, fails
+    /// the test with the reason.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="content">The file's new text.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>

@@ -20,7 +20,7 @@ namespace SnapshotAssertions;
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsReplacementAccess
 {
-    /// <summary>The rules, as text, of a file on a file system that has none.</summary>
+    /// <summary>The rules, as text, of a file on a file system where they cannot be read.</summary>
     internal const string NoRules = "none";
 
     /// <summary><c>DACL_SECURITY_INFORMATION</c>: the part of a security descriptor with the access rules.</summary>
@@ -69,6 +69,9 @@ internal sealed class WindowsReplacementAccess
     /// <summary>Whether there was a file to replace when its rules were read.</summary>
     internal bool FileExists => _replaced is not null;
 
+    /// <summary>Whether the temporary file has the rules of its folder, as it could not be created with rules of its own.</summary>
+    internal bool HasRulesOfFolder => _denied is not null;
+
     /// <summary>Creates the temporary file for its user only, or with the rules of its folder when there are none to give. Also
     /// with those when the folder lets no one give a file rules of its own, as on a file server that passes on a rule for the
     /// owner of a file (<c>OWNER RIGHTS</c>) without the right to change them. Whatever its rules are or become, no one else can
@@ -92,21 +95,26 @@ internal sealed class WindowsReplacementAccess
         return new FileStream(_temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.Delete, 4096, FileOptions.Asynchronous);
     }
 
-    /// <summary>Gives the temporary file the rules of the file to replace, if it has any.</summary>
+    /// <summary>Gives the temporary file the rules of the file to replace, if it has any, unless one of the two has others now
+    /// (<see cref="IsUnchanged"/>). One with the rules of its folder keeps those, when they are the same.</summary>
     /// <param name="temporary">The temporary file, open.</param>
+    /// <returns><see langword="false"/> when one of the two has others now.</returns>
     /// <exception cref="IOException">The rules cannot be set.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder lets no one give a file rules of its own, and those that it
     /// passes on are not the rules of the replaced file.</exception>
-    internal void Give(FileStream temporary)
+    internal bool TryGive(FileStream temporary)
     {
+        if (!IsUnchanged(temporary))
+            return false;
         if (_rules is null)
-            return;
+            return true;
 
         if (_denied is null)
             Set(temporary.SafeFileHandle, RulesToGive(_rules, new FileInfo(_path).LinkTarget is not null), _path);
         _given = RulesOf(temporary.GetAccessControl());
         if (_denied is not null && !string.Equals(_given, _replaced, StringComparison.Ordinal))
             throw new UnauthorizedAccessException(string.Format(CultureInfo.InvariantCulture, RulesCannotBeKept, MessageText.EscapeLineBreaks(_path)), _denied);
+        return true;
     }
 
     /// <summary>Returns whether the file to replace still has the rules it had, or is still not there, and the temporary file
@@ -116,13 +124,18 @@ internal sealed class WindowsReplacementAccess
     internal bool IsUnchanged(FileStream temporary)
         => !_keep || (string.Equals(RulesOf(_path), _replaced, StringComparison.Ordinal) && (_given is null || string.Equals(RulesOf(temporary.GetAccessControl()), _given, StringComparison.Ordinal)));
 
-    /// <summary>Makes a temporary file with rules of its own its user's only again, so that its user can delete it.</summary>
+    /// <summary>Makes a temporary file with rules of its own its user's only again, so that its user can delete it. Its owner
+    /// gets in too: that is its user, whom a file server can know by another name than this computer does.</summary>
     /// <param name="temporary">The temporary file, open.</param>
     /// <exception cref="IOException">The rules cannot be set.</exception>
     internal void TakeBack(FileStream temporary)
     {
-        if (_rules is not null && _denied is null)
-            Set(temporary.SafeFileHandle, OwnerOnly().GetSecurityDescriptorBinaryForm(), _path);
+        if (_rules is null || _denied is not null)
+            return;
+
+        var access = OwnerOnly();
+        access.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WinCreatorOwnerRightsSid, domainSid: null), FileSystemRights.FullControl, AccessControlType.Allow));
+        Set(temporary.SafeFileHandle, access.GetSecurityDescriptorBinaryForm(), _path);
     }
 
     /// <summary>Sets the access rules of an open file, exactly as given.</summary>
@@ -162,10 +175,11 @@ internal sealed class WindowsReplacementAccess
 
     /// <summary>
     /// Returns the access rules of a file to replace, or <see langword="null"/> when it has none to keep: it does not exist,
-    /// or it is on a file system without access rules (a FAT drive, or a share such as <c>\\wsl.localhost</c>, where reading
-    /// them fails with an <see cref="InvalidOperationException"/> or a <see cref="NotSupportedException"/>). Rules for its
-    /// user only when they cannot be read otherwise, so that a replacement never opens the content to more users; but none
-    /// when the file is gone by then (another evaluation deleted it).
+    /// or it is on a file system where reading them fails with an <see cref="InvalidOperationException"/> or a
+    /// <see cref="NotSupportedException"/> (a share such as <c>\\wsl.localhost</c>). A file on a FAT drive has rules without an
+    /// access list, and Windows ignores the ones that it gets. Rules for its user only when they cannot be read otherwise, so
+    /// that a replacement never opens the content to more users; but none when the file is gone by then (another evaluation
+    /// deleted it).
     /// </summary>
     /// <param name="path">The file.</param>
     /// <param name="read">Reads a file's access rules (<see cref="ReadAccess"/>, or a stand-in in tests).</param>
@@ -223,7 +237,7 @@ internal sealed class WindowsReplacementAccess
 
     /// <summary>Writes the rules of a file as text: two files have the same access when their texts are the same.</summary>
     /// <param name="path">The file.</param>
-    /// <returns>The text, <see cref="NoRules"/> for a file on a file system without access rules, or <see langword="null"/>
+    /// <returns>The text, <see cref="NoRules"/> for a file on a file system where they cannot be read, or <see langword="null"/>
     /// when there is no file.</returns>
     private static string? RulesOf(string path) => TextOf(AccessOf(path, ReadAccess, out var exists), exists);
 
