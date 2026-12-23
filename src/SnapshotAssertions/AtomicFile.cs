@@ -26,8 +26,8 @@ namespace SnapshotAssertions;
 /// the list is closed until then (<see cref="UnixAccessLists.ClosedOnLinux"/>). A replacement in another group gets less
 /// where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list cannot be copied
 /// is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before each attempt to
-/// replace the file, so that a change of it meanwhile is kept; only a change in the instant between that copy and the
-/// replace is not. A file that does not exist yet, or that another evaluation deletes before its access is read, gets
+/// replace the file, so that a change of it meanwhile is kept; only a change in the instant of that copy or between it and
+/// the replace is not. A file that does not exist yet, or that another evaluation deletes before its access is read, gets
 /// the defaults of the folder and the process, as any new file does. For a link, the replaced file is the file it leads
 /// to; the link itself becomes a file.
 /// </para>
@@ -46,6 +46,10 @@ internal static class AtomicFile
 
     /// <summary>The refusal for a file that changed while accept mode wrote it, with <c>{0}</c> for the file.</summary>
     private static readonly CompositeFormat ChangedMeanwhile = CompositeFormat.Parse("The file '{0}' changed while accept mode was writing it, as when an editor saves it: nothing was written. Build and run the tests again.");
+
+    /// <summary>How often the access of a file is read at most until two reads agree. Two or three times is enough when it
+    /// changes once meanwhile; a file whose access is another one each time is not replaced.</summary>
+    internal const int MaxAccessRounds = 100;
 
     /// <summary>The mode a temporary file that replaces a file has until it is written: its user's only.</summary>
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
@@ -134,8 +138,14 @@ internal static class AtomicFile
             path,
             cancellationToken).ConfigureAwait(false);
         if (changed)
-            throw new IOException(string.Format(CultureInfo.InvariantCulture, ChangedMeanwhile, MessageText.EscapeLineBreaks(path)));
+            throw Changed(path);
     }
+
+    /// <summary>Returns the exception for a file that changed while accept mode was writing it.</summary>
+    /// <param name="path">The file.</param>
+    /// <returns>The exception.</returns>
+    private static IOException Changed(string path)
+        => new(string.Format(CultureInfo.InvariantCulture, ChangedMeanwhile, MessageText.EscapeLineBreaks(path)));
 
     /// <summary>Moves a file over another one.</summary>
     /// <param name="source">The file to move.</param>
@@ -169,7 +179,7 @@ internal static class AtomicFile
     [UnsupportedOSPlatform("windows")]
     private static async Task ReplaceOnUnixAsync(string path, string tempPath, ReadOnlyMemory<byte> bytes, bool keepAccess, byte[]? replacing, Func<string, Task>? created, Action<string, string> move, CancellationToken cancellationToken)
     {
-        var replaced = keepAccess ? AccessOnUnix(path) : null;
+        var replaced = keepAccess ? AccessOnUnix(path, cancellationToken) : null;
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.Asynchronous };
         if (replaced is not null)
             options.UnixCreateMode = PrivateFile;
@@ -190,7 +200,7 @@ internal static class AtomicFile
                     return;
 
                 File.SetUnixFileMode(stream.SafeFileHandle, PrivateFile);
-                if (AccessOnUnix(path) is { } now)
+                if (AccessOnUnix(path, cancellationToken) is { } now)
                     mode = await CopyAccessAsync(path, tempPath, stream.SafeFileHandle, now, cancellationToken).ConfigureAwait(false);
                 File.SetUnixFileMode(stream.SafeFileHandle, mode.Value);
             }
@@ -222,25 +232,33 @@ internal static class AtomicFile
     /// <param name="tempPath">The temporary file.</param>
     /// <param name="temporary">The temporary file, open.</param>
     /// <param name="mode">The replaced file's mode.</param>
-    /// <param name="cancellationToken">A token to cancel the read of the groups.</param>
+    /// <param name="cancellationToken">A token to cancel the copy and the read of the groups.</param>
     /// <returns>The replacement's mode.</returns>
-    /// <exception cref="IOException">The access list cannot be read or set.</exception>
+    /// <exception cref="IOException">The access list cannot be read or set, or the mode keeps changing.</exception>
     [SupportedOSPlatform("macos")]
     private static Task<UnixFileMode> CopyAccessOnMacAsync(string path, string tempPath, SafeFileHandle temporary, UnixFileMode mode, CancellationToken cancellationToken)
-        => ReplacementModeAsync(path, tempPath, ModeAroundCopy(mode, () => UnixAccessLists.CopyOnMac(path, temporary), () => ModeOf(path)), cancellationToken);
+        => ReplacementModeAsync(
+            path,
+            tempPath,
+            ModeAroundCopy(path, mode, () => UnixAccessLists.CopyOnMac(path, temporary), () => ModeOf(path), cancellationToken),
+            cancellationToken);
 
     /// <summary>Copies a file's access list, again as long as the file's mode is another one after it than before: a mode with
     /// the list of another moment could let in someone whom neither moment did, such as an old mode without the entry that
     /// kept a user out. Only a mode that changes and changes back during one copy is not seen.</summary>
-    /// <param name="mode">The file's mode before the first copy.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="mode">Its mode before the first copy.</param>
     /// <param name="copyList">Copies the list.</param>
     /// <param name="readMode">Reads the mode, or <see langword="null"/> when the file does not exist.</param>
+    /// <param name="cancellationToken">A token to cancel the copy.</param>
     /// <returns>The mode that goes with the list. When the file is deleted meanwhile, the list that was copied can be none for
     /// that reason: the mode is then the owner's part only.</returns>
-    internal static UnixFileMode ModeAroundCopy(UnixFileMode mode, Action copyList, Func<UnixFileMode?> readMode)
+    /// <exception cref="IOException">The mode is another one after each copy (<see cref="MaxAccessRounds"/>).</exception>
+    internal static UnixFileMode ModeAroundCopy(string path, UnixFileMode mode, Action copyList, Func<UnixFileMode?> readMode, CancellationToken cancellationToken)
     {
-        while (true)
+        for (var round = 0; round < MaxAccessRounds; round++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             copyList();
             if (readMode() is not { } after)
                 return mode & ~(GroupBits | OtherBits);
@@ -250,6 +268,8 @@ internal static class AtomicFile
 
             mode = after;
         }
+
+        throw Changed(path);
     }
 
     /// <summary>
@@ -326,39 +346,49 @@ internal static class AtomicFile
 
     /// <summary>Returns the access of a file on Linux or macOS, or <see langword="null"/> when it does not exist.</summary>
     /// <param name="path">The file.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>Its access.</returns>
+    /// <exception cref="IOException">The access keeps changing.</exception>
     [UnsupportedOSPlatform("windows")]
-    private static UnixAccess? AccessOnUnix(string path)
+    private static UnixAccess? AccessOnUnix(string path, CancellationToken cancellationToken)
     {
         if (OperatingSystem.IsLinux())
-            return AccessOnLinux(path);
+            return AccessOnLinux(path, cancellationToken);
 
         return ModeOf(path) is { } mode ? new UnixAccess(mode, ListRead: true, List: null) : null;
     }
 
     /// <summary>Returns the access of a file on Linux, or <see langword="null"/> when it does not exist.</summary>
     /// <param name="path">The file.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>Its access.</returns>
+    /// <exception cref="IOException">The access keeps changing.</exception>
     [SupportedOSPlatform("linux")]
-    private static UnixAccess? AccessOnLinux(string path)
-        => ListAndMode(() => (UnixAccessLists.TryReadOnLinux(path, out var list), list), () => ModeOf(path));
+    private static UnixAccess? AccessOnLinux(string path, CancellationToken cancellationToken)
+        => ListAndMode(path, () => (UnixAccessLists.TryReadOnLinux(path, out var list), list), () => ModeOf(path), cancellationToken);
 
     /// <summary>
     /// Returns a file's access list and mode as they were at one moment, or <see langword="null"/> when the file does not
     /// exist. The system gives them in two reads, and a mode from another moment would open an entry that the list keeps
     /// closed. So the mode of a file with a list comes from the list itself, which has it
     /// (<see cref="UnixAccessLists.ModeOnLinux"/>). Without a list, the mode could be that of a list that came and went
-    /// meanwhile, which gives the group more than it has: both are read until two rounds in a row are the same.
+    /// meanwhile, which gives the group more than it has: both are read until two rounds in a row are the same. Only a
+    /// list that comes and goes between the two reads of both rounds is not seen. Linux has no read that gives both, and
+    /// no one can do that but the file's owner and root, who can give the group that access anyway.
     /// </summary>
+    /// <param name="path">The file.</param>
     /// <param name="readList">Reads the list: whether that succeeded, and the list or <see langword="null"/> for none.</param>
     /// <param name="readMode">Reads the mode, or <see langword="null"/> when the file does not exist.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The access. Bytes that are no list count as a list that cannot be read.</returns>
+    /// <exception cref="IOException">The access is another one in each round (<see cref="MaxAccessRounds"/>).</exception>
     [SupportedOSPlatform("linux")]
-    internal static UnixAccess? ListAndMode(Func<(bool Read, byte[]? List)> readList, Func<UnixFileMode?> readMode)
+    internal static UnixAccess? ListAndMode(string path, Func<(bool Read, byte[]? List)> readList, Func<UnixFileMode?> readMode, CancellationToken cancellationToken)
     {
         UnixAccess? before = null;
-        while (true)
+        for (var round = 0; round < MaxAccessRounds; round++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var (read, list) = readList();
             if (list is not null && UnixAccessLists.ModeOnLinux(list) is { } listed)
                 return new UnixAccess(listed, ListRead: true, list);
@@ -372,6 +402,8 @@ internal static class AtomicFile
 
             before = now;
         }
+
+        throw Changed(path);
     }
 
     /// <summary>Returns a file's permissions, or <see langword="null"/> when it does not exist.</summary>

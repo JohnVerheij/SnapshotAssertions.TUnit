@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -1026,7 +1027,7 @@ internal sealed class AtomicFileTests
         var listReads = new Queue<string>(lists.Split(' '));
         var modeReads = new Queue<string>(modes.Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
-        var access = AtomicFile.ListAndMode(ReadList, ReadMode);
+        var access = AtomicFile.ListAndMode("Test.cs", ReadList, ReadMode, ct);
 
         await Assert.That(access is { } found ? $"{ListText(found)} {OctalText(found.Mode)}" : "gone").IsEqualTo(expected);
         await Assert.That(listReads).IsEmpty();
@@ -1072,11 +1073,55 @@ internal sealed class AtomicFileTests
         var reads = new Queue<string>(modes.Split(' '));
         var copies = 0;
 
-        var mode = AtomicFile.ModeAroundCopy(Octal("644"), () => copies++, () => reads.Dequeue() is var read and not "gone" ? Octal(read) : null);
+        var mode = AtomicFile.ModeAroundCopy("Test.cs", Octal("644"), () => copies++, () => reads.Dequeue() is var read and not "gone" ? Octal(read) : null, ct);
 
         await Assert.That(OctalText(mode)).IsEqualTo(expected);
         await Assert.That(reads).IsEmpty();
         await Assert.That(copies).IsEqualTo(modes.Split(' ').Length);
+    }
+
+    /// <summary>A file whose mode is another one each time it is read is not replaced: the reads of its access on Linux and
+    /// macOS stop with the message for a file that changes meanwhile, or as soon as the test is canceled.</summary>
+    /// <param name="onLinux">Whether to read the access as on Linux, or as on macOS.</param>
+    /// <param name="canceledAt">The read of the mode that cancels, or 0 for none.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(true, 0)]
+    [Arguments(true, 3)]
+    [Arguments(false, 0)]
+    [Arguments(false, 3)]
+    public async Task Access_ThatKeepsChanging_IsNotCopied(bool onLinux, int canceledAt, CancellationToken ct)
+    {
+        if (onLinux && !OperatingSystem.IsLinux())
+        {
+            Skip.Test("Access lists of Linux.");
+            return;
+        }
+
+        using var canceled = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var reads = 0;
+
+        if (canceledAt is 0)
+            await Assert.That(ReadAccess).Throws<IOException>().WithMessageContaining("The file 'Test.cs' changed while accept mode was writing it", StringComparison.Ordinal);
+        else
+            await Assert.That(ReadAccess).Throws<OperationCanceledException>();
+
+        await Assert.That(reads).IsEqualTo(canceledAt is 0 ? AtomicFile.MaxAccessRounds : canceledAt);
+
+        void ReadAccess()
+        {
+            if (OperatingSystem.IsLinux() && onLinux)
+                _ = AtomicFile.ListAndMode("Test.cs", static () => (true, null), ReadMode, canceled.Token);
+            else
+                _ = AtomicFile.ModeAroundCopy("Test.cs", Octal("644"), static () => { }, ReadMode, canceled.Token);
+        }
+
+        UnixFileMode? ReadMode()
+        {
+            if (++reads == canceledAt)
+                canceled.Cancel();
+            return Octal(reads % 2 is 0 ? "644" : "640");
+        }
     }
 
     /// <summary>On Linux the mode that is read from a file's access list is the one the system gives.</summary>
@@ -1589,12 +1634,12 @@ internal sealed class AtomicFileTests
             (0x01, owner, Undefined), (0x02, 4, user), (0x04, group, Undefined), (0x10, mask, Undefined), (0x20, others, Undefined),
         };
         var list = new byte[4 + (entries.Length * 8)];
-        BitConverter.TryWriteBytes(list.AsSpan(0), 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(list, 2);
         for (var i = 0; i < entries.Length; i++)
         {
-            BitConverter.TryWriteBytes(list.AsSpan(4 + (i * 8)), entries[i].Tag);
-            BitConverter.TryWriteBytes(list.AsSpan(6 + (i * 8)), entries[i].Permissions);
-            BitConverter.TryWriteBytes(list.AsSpan(8 + (i * 8)), entries[i].Id);
+            BinaryPrimitives.WriteUInt16LittleEndian(list.AsSpan(4 + (i * 8)), entries[i].Tag);
+            BinaryPrimitives.WriteUInt16LittleEndian(list.AsSpan(6 + (i * 8)), entries[i].Permissions);
+            BinaryPrimitives.WriteUInt32LittleEndian(list.AsSpan(8 + (i * 8)), entries[i].Id);
         }
 
         return list;

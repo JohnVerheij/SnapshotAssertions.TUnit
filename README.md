@@ -926,7 +926,8 @@ the source file did not let in when its access was last copied:
   both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
   cannot be copied, as in a rootless container that has no number for a user in the list;
 - the access is copied again just before each attempt to replace the source file (another process can block one for a
-  moment), so a change of it meanwhile is kept; only a change in the very instant of the replacement is not;
+  moment), so a change of it meanwhile is kept; only a change in the very instant of that copy or of the replacement is
+  not;
 - on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
   not as the root user in a container, or that user can lose access to them.
 
