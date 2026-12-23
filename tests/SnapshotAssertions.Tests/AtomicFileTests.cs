@@ -983,7 +983,11 @@ internal sealed class AtomicFileTests
             var path = Path.Combine(folder, "Tests.cs");
             await File.WriteAllTextAsync(path, "old", ct);
             HideRules(new FileInfo(path));
-            await Assert.That(CanReadRules(path)).IsFalse();
+            if (CanReadRules(path))
+            {
+                Skip.Test("This process may read the rules of every file, as an administrator with the right to back up files.");
+                return;
+            }
 
             await AtomicFile.WriteAsync(path, "new"u8.ToArray(), ct);
 
@@ -1830,14 +1834,13 @@ internal sealed class AtomicFileTests
             await using (stream)
             {
                 RemoveItsUser(new FileInfo(temporaryPath));
-                await Assert.That(() => File.Delete(temporaryPath)).Throws<UnauthorizedAccessException>();
-
+                var before = RulesLetDelete(temporaryPath);
                 access.TakeBack(stream);
                 RemoveItsUser(new FileInfo(temporaryPath));
-                File.Delete(temporaryPath);
-            }
 
-            await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path]);
+                await Assert.That(before).IsFalse();
+                await Assert.That(RulesLetDelete(temporaryPath)).IsTrue();
+            }
         }
         finally
         {
@@ -1925,6 +1928,47 @@ internal sealed class AtomicFileTests
             await Assert.That(given).StartsWith(own ? "D:P(D;" : "D:(D;", StringComparison.Ordinal);
             LetEveryoneRead(new DirectoryInfo(folder));
             await Assert.That(EveryoneReads(temporaryPath)).IsEqualTo(!own);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>On Windows the replacement of a file without an access list, or of a link to one, has none either.</summary>
+    /// <param name="own">Whether the rules become its own, as for a link.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RulesToGive_NoAccessList_None(bool own, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Access rules of Windows.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            var rules = new FileSecurity();
+            rules.SetSecurityDescriptorSddlForm("D:NO_ACCESS_CONTROL", AccessControlSections.Access);
+            new FileInfo(path).SetAccessControl(rules);
+            var temporaryPath = Path.Combine(folder, "temporary.tmp");
+            var access = new WindowsReplacementAccess(path, temporaryPath, keep: true);
+
+            var stream = access.Create();
+            await using (stream)
+            {
+                var before = HasAccessList(temporaryPath);
+                WindowsReplacementAccess.Set(stream.SafeFileHandle, WindowsReplacementAccess.RulesToGive(ReadRules(path), own), path);
+
+                await Assert.That(before).IsTrue();
+                await Assert.That(HasAccessList(temporaryPath)).IsFalse();
+            }
         }
         finally
         {
@@ -2052,6 +2096,25 @@ internal sealed class AtomicFileTests
         finally
         {
             Marshal.FreeHGlobal(name);
+        }
+    }
+
+    /// <summary>Returns whether a file's rules, or those of its folder, let this process's user delete it (Windows).
+    /// <see cref="File.Delete(string)"/> does not show that: for an administrator with the right to restore files it works
+    /// whatever the rules are.</summary>
+    /// <param name="file">The file.</param>
+    /// <returns><see langword="true"/> when they do.</returns>
+    [SupportedOSPlatform("windows")]
+    private static bool RulesLetDelete(string file)
+    {
+        try
+        {
+            using var handle = OpenWithoutReading(file, Delete, FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
         }
     }
 
