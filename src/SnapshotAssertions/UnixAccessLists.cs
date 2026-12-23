@@ -11,9 +11,10 @@ namespace SnapshotAssertions;
 /// <summary>
 /// Reads the access list of a file and sets it on the file that replaces it, through the new file's own handle: on Linux
 /// the POSIX access list (the extended attribute <c>system.posix_acl_access</c>), on macOS the extended access list. The
-/// copy is exact, and the replacement of a file without a list gets none, so that the entries a folder passes on to a new
-/// file (a default access list on Linux, inherited entries on macOS) let no one in whom the replaced file kept out. On a
-/// file system without access lists there is nothing to copy or to remove.
+/// copy is exact (on Linux once the new file has its mode, <see cref="ClosedOnLinux"/>), and the replacement of a file
+/// without a list gets none, so that the entries a folder passes on to a new file (a default access list on Linux,
+/// inherited entries on macOS) let no one in whom the replaced file kept out. On a file system without access lists
+/// there is nothing to copy or to remove.
 /// </summary>
 [UnsupportedOSPlatform("windows")]
 internal static class UnixAccessLists

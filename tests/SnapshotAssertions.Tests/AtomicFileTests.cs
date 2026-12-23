@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -991,6 +992,52 @@ internal sealed class AtomicFileTests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    /// <summary>A file's access list and mode are taken from one moment, also when they change between the reads: a newer mode
+    /// never comes with an older list, whose entries it could open. A file that is deleted meanwhile has no access.</summary>
+    /// <param name="lists">What each read of the list gives: a list, <c>-</c> for none, or <c>?</c> when it cannot be
+    /// read.</param>
+    /// <param name="modes">What each read of the mode gives, in octal, or <c>gone</c>.</param>
+    /// <param name="expected">The list and the mode, or <c>gone</c>.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("A A", "640", "A 640")]
+    [Arguments("- -", "644", "- 644")]
+    [Arguments("? ?", "644", "? 644")]
+    [Arguments("A - -", "644 644", "- 644")]
+    [Arguments("- A A", "600 640", "A 640")]
+    [Arguments("A B - -", "640 660 644", "- 644")]
+    [Arguments("A", "gone", "gone")]
+    [Arguments("A ?", "640 gone", "gone")]
+    public async Task ListAndMode_OfOneMoment(string lists, string modes, string expected, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var listReads = new Queue<string>(lists.Split(' '));
+        var modeReads = new Queue<string>(modes.Split(' '));
+
+        var access = AtomicFile.ListAndMode(ReadList, ReadMode);
+
+        await Assert.That(access is { } found ? $"{ListText(found)} {OctalText(found.Mode)}" : "gone").IsEqualTo(expected);
+        await Assert.That(listReads).IsEmpty();
+        await Assert.That(modeReads).IsEmpty();
+
+        (bool Read, byte[]? List) ReadList()
+            => listReads.Dequeue() switch
+            {
+                "?" => (false, null),
+                "-" => (true, null),
+                var list => (true, Encoding.ASCII.GetBytes(list)),
+            };
+
+        UnixFileMode? ReadMode() => modeReads.Dequeue() is var mode and not "gone" ? Octal(mode) : null;
+
+        static string ListText(AtomicFile.UnixAccess access) => access switch
+        {
+            { ListRead: false } => "?",
+            { List: { } list } => Encoding.ASCII.GetString(list),
+            _ => "-",
+        };
     }
 
     /// <summary>On Linux the access list lets no one in from the moment it is set: only the mode that the temporary file gets

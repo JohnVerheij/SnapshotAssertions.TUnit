@@ -21,15 +21,15 @@ namespace SnapshotAssertions;
 /// did not let in when its access was last copied. On Windows it gets the replaced file's access rules
 /// (<see cref="WindowsReplacementAccess"/>; a move would otherwise leave the folder's inherited rules) before anything
 /// is written to it. On Linux and macOS it is created for its user only; before anything is written to it, it gets the
-/// replaced file's access list (<see cref="UnixAccessLists"/>): an exact copy, or none for a file without one, so that
-/// entries the folder passes on to a new file let no one in; and it gets the replaced file's mode before it replaces it.
-/// On Linux the list is closed until then (<see cref="UnixAccessLists.ClosedOnLinux"/>). A replacement in another group
-/// gets less where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list cannot
-/// be copied is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before each
-/// attempt to replace the file, so that a change of it meanwhile is kept; only a change in the instant between that copy
-/// and the replace is not. A file that does not exist yet, or that another evaluation deletes before its access is read,
-/// gets the defaults of the folder and the process, as any new file does. For a link, the replaced file is the file it
-/// leads to; the link itself becomes a file.
+/// replaced file's access list (<see cref="UnixAccessLists"/>), or none for a file without one, so that entries the
+/// folder passes on to a new file let no one in; and it gets the replaced file's mode before it replaces it. On Linux
+/// the list is closed until then (<see cref="UnixAccessLists.ClosedOnLinux"/>). A replacement in another group gets less
+/// where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list cannot be copied
+/// is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before each attempt to
+/// replace the file, so that a change of it meanwhile is kept; only a change in the instant between that copy and the
+/// replace is not. A file that does not exist yet, or that another evaluation deletes before its access is read, gets
+/// the defaults of the folder and the process, as any new file does. For a link, the replaced file is the file it leads
+/// to; the link itself becomes a file.
 /// </para>
 /// </summary>
 internal static class AtomicFile
@@ -289,16 +289,45 @@ internal static class AtomicFile
     /// <param name="List">Its access list on Linux, or <see langword="null"/> without one.</param>
     internal readonly record struct UnixAccess(UnixFileMode Mode, bool ListRead, byte[]? List);
 
-    /// <summary>Returns the access of a file on Linux or macOS, or <see langword="null"/> when it does not exist. The list is
-    /// read first: when another evaluation deletes the file between the two reads, there is no file whose access to keep.</summary>
+    /// <summary>Returns the access of a file on Linux or macOS, or <see langword="null"/> when it does not exist.</summary>
     /// <param name="path">The file.</param>
     /// <returns>Its access.</returns>
     [UnsupportedOSPlatform("windows")]
     private static UnixAccess? AccessOnUnix(string path)
     {
-        byte[]? list = null;
-        var read = !OperatingSystem.IsLinux() || UnixAccessLists.TryReadOnLinux(path, out list);
-        return ModeOf(path) is { } mode ? new UnixAccess(mode, read, list) : null;
+        if (OperatingSystem.IsLinux())
+            return AccessOnLinux(path);
+
+        return ModeOf(path) is { } mode ? new UnixAccess(mode, ListRead: true, List: null) : null;
+    }
+
+    /// <summary>Returns the access of a file on Linux, or <see langword="null"/> when it does not exist.</summary>
+    /// <param name="path">The file.</param>
+    /// <returns>Its access.</returns>
+    [SupportedOSPlatform("linux")]
+    private static UnixAccess? AccessOnLinux(string path)
+        => ListAndMode(() => (UnixAccessLists.TryReadOnLinux(path, out var list), list), () => ModeOf(path));
+
+    /// <summary>Returns a file's access list and mode as they were at one moment, or <see langword="null"/> when the file
+    /// does not exist. The system gives them in two reads, and a mode goes with its list: a newer mode would open an entry of
+    /// an older list that the file no longer has. So the list is read before and after the mode, until both are the
+    /// same.</summary>
+    /// <param name="readList">Reads the list: whether that succeeded, and the list or <see langword="null"/> for none.</param>
+    /// <param name="readMode">Reads the mode, or <see langword="null"/> when the file does not exist.</param>
+    /// <returns>The access.</returns>
+    internal static UnixAccess? ListAndMode(Func<(bool Read, byte[]? List)> readList, Func<UnixFileMode?> readMode)
+    {
+        var before = readList();
+        while (readMode() is { } mode)
+        {
+            var after = readList();
+            if (after.Read == before.Read && after.List.AsSpan().SequenceEqual(before.List))
+                return new UnixAccess(mode, after.Read, after.List);
+
+            before = after;
+        }
+
+        return null;
     }
 
     /// <summary>Returns a file's permissions, or <see langword="null"/> when it does not exist.</summary>

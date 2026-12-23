@@ -917,10 +917,11 @@ the source file did not let in when its access was last copied:
 - on Windows it gets the source file's access rules before anything is written to it. Rules that the source file inherits
   from another folder than its own (it is a link, or was moved there) become rules of its own, as can rules that change
   while accept mode writes the file;
-- on Linux and macOS it is created for its user only. Before anything is written to it, it gets an exact copy of the
-  source file's access list, or none when the source file has none, so that the entries a folder passes on to a new file
-  (a default access list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the
-  source file's mode before it replaces the file; on Linux the list lets no one in until then;
+- on Linux and macOS it is created for its user only. Before anything is written to it, it gets the source file's access
+  list, or none when the source file has none, so that the entries a folder passes on to a new file (a default access
+  list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the source file's mode
+  before it replaces the file. On Linux the list is closed until then: it lets no one in before the mode makes it an
+  exact copy;
 - when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
   both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
   cannot be copied, as in a rootless container that has no number for a user in the list;
