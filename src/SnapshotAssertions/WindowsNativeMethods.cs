@@ -1,13 +1,15 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace SnapshotAssertions;
 
 /// <summary>
 /// The calls into the system that .NET has no API for on Windows: the final path of a folder, as the system resolves it
-/// (links, junctions, short names, substituted drives), and a handle that keeps the lock folder in its place. Every
-/// parameter is a pointer or a number, so the calls need no unsafe code and work under Native AOT.
+/// (links, junctions, short names, substituted drives), a handle that keeps the lock folder in its place, and the access
+/// rules of a file, set as they are. Every parameter is a pointer, a handle, a number or an array of bytes, so the calls need
+/// no unsafe code and work under Native AOT.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class WindowsNativeMethods
@@ -41,6 +43,16 @@ internal static class WindowsNativeMethods
     [DllImport(Kernel32, EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     internal static extern uint GetFinalPathNameByHandle(IntPtr file, IntPtr path, uint length, uint flags);
+
+    /// <summary>Sets the security of an open file exactly as given (<c>SetKernelObjectSecurity</c>). The functions that .NET uses
+    /// make the inherited rules anew from the file's folder.</summary>
+    /// <param name="file">The file, opened with the right to change its rules.</param>
+    /// <param name="parts">The parts to set.</param>
+    /// <param name="descriptor">The security descriptor, in its binary form.</param>
+    /// <returns>Zero when it fails.</returns>
+    [DllImport("advapi32.dll", EntryPoint = "SetKernelObjectSecurity", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static extern int SetKernelObjectSecurity(SafeFileHandle file, int parts, byte[] descriptor);
 
     /// <summary>Closes a handle (<c>CloseHandle</c>).</summary>
     /// <param name="handle">The handle.</param>

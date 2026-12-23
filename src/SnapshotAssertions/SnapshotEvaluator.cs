@@ -132,7 +132,7 @@ public static class SnapshotEvaluator
             if (acceptMode)
                 return await AcceptAsync(expectedPath, actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
 
-            await WriteAtomicAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
+            await WriteActualAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
             return SnapshotResult.NoBaseline(expectedPath, actualPath);
         }
 
@@ -147,7 +147,7 @@ public static class SnapshotEvaluator
         if (acceptMode)
             return await AcceptAsync(expectedPath, actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
 
-        await WriteAtomicAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
+        await WriteActualAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
 
         var diff = RenderMismatchDiff(expectedContent, normalizedActual, options);
         return SnapshotResult.Mismatched(expectedPath, actualPath, diff);
@@ -191,19 +191,20 @@ public static class SnapshotEvaluator
         string normalizedContent,
         CancellationToken cancellationToken)
     {
-        await WriteAtomicAsync(expectedPath, normalizedContent, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteAsync(expectedPath, Utf8WithoutBom.GetBytes(normalizedContent), cancellationToken).ConfigureAwait(false);
         await DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
         return SnapshotResult.Accepted(expectedPath);
     }
 
-    /// <summary>Writes a snapshot file atomically, as UTF-8 without a byte order mark, keeping who can read it
-    /// (<see cref="AtomicFile.WriteAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>).</summary>
+    /// <summary>Writes the actual output of a failing test atomically, as UTF-8 without a byte order mark. It is a new file
+    /// each time, as the one of an earlier run is deleted once the test passes: so nothing about that one can keep the
+    /// test from reporting its result.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="content">The file's new text.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A task that completes when the file is replaced.</returns>
-    private static Task WriteAtomicAsync(string path, string content, CancellationToken cancellationToken)
-        => AtomicFile.WriteAsync(path, Utf8WithoutBom.GetBytes(content), cancellationToken);
+    /// <returns>A task that completes when the file is written.</returns>
+    private static Task WriteActualAsync(string path, string content, CancellationToken cancellationToken)
+        => AtomicFile.WriteNewAsync(path, Utf8WithoutBom.GetBytes(content), cancellationToken);
 
     private static void EnsureDirectoryExists(string filePath)
     {

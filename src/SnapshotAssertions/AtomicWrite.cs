@@ -14,18 +14,21 @@ namespace SnapshotAssertions;
 /// for one name still gets a temporary file, and parallel writers of different files never meet on one.
 /// <para>
 /// A replacement gets the access of the file it replaces. That is read before the temporary file is created, again once it
-/// is written, and again just before each attempt to move it. When it is another one by then, also because the file is gone
-/// or there is one now, the temporary file is deleted and the write starts over with a new one: so a replacement never has
-/// a mix of two moments, and access that changes meanwhile is kept. Only a change after the last read is not.
+/// is written, and again just before each attempt to move it. When it is another one by then, also because there is a file
+/// now, the temporary file is deleted and the write starts over with a new one: so a replacement never has a mix of two
+/// moments, and access that changes meanwhile is kept. Only a change after the last read is not. A file that is gone by then
+/// is refused.
 /// </para>
 /// <para>
-/// The temporary file of a file that exists lets no one in whom that file does not. It is created for its user only. On
-/// Linux and macOS it gets the access (<see cref="UnixReplacementAccess"/>) after it is written and the access is read
-/// again. On Windows it gets the access rules (<see cref="WindowsReplacementAccess"/>) while it is empty and before anyone
-/// else can read or write it; in a folder that lets no one set them it has the folder's from the start, and is used only when
-/// the file has the same. On macOS an entry that the folder passes on to new files holds from the creation of the
-/// temporary file until it is removed, before anything is written: whom it lets in could open the file in that instant,
-/// and keep it open. A file that does not exist gets the defaults of the folder and the process, as any new file does.
+/// The temporary file of a file that exists lets no one in whom that file does not. It is created for its user only, and gets
+/// the access once it is written and the access is read again (<see cref="UnixReplacementAccess"/>,
+/// <see cref="WindowsReplacementAccess"/>). On Windows it also stays open until it replaced the file, and no one else can open
+/// it to read or write it before that, whatever its rules are or its folder passes on; who opens the file in the instant
+/// after the replacement can be refused and must try again. In a Windows folder that lets no one set access rules it has the
+/// folder's from the start, and is used only when the file has the same. On macOS an entry that the folder passes on to new
+/// files holds from the creation of the temporary file until it is removed, before anything is written: whom it lets in could
+/// open the file in that instant, and keep it open. A file that does not exist gets the defaults of the folder and the
+/// process, as any new file does.
 /// </para>
 /// </summary>
 /// <param name="path">The full path of the file. For a link, the access is that of the file it leads to; the link itself
@@ -46,9 +49,8 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
     /// <summary>The refusal for a file that changed while accept mode wrote it, with <c>{0}</c> for the file.</summary>
     private static readonly CompositeFormat ChangedMeanwhile = CompositeFormat.Parse("The file '{0}' changed while accept mode was writing it, as when an editor saves it: nothing was written. Build and run the tests again.");
 
-    /// <summary>Whether the replacement gets a copy of the rules that the file inherits, as its folder passes on others
-    /// (Windows).</summary>
-    private bool _copyInherited;
+    /// <summary>Whether the file was there at an earlier start.</summary>
+    private bool _existed;
 
     /// <summary>Writes the file.</summary>
     /// <param name="cancellationToken">A token to cancel the write.</param>
@@ -115,32 +117,27 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
     /// <summary>Writes a temporary file and moves it over the file, on Windows.</summary>
     /// <param name="temporaryPath">The temporary file.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns><see langword="false"/> when the access rules of the file changed meanwhile, or the temporary file must get a
-    /// copy of them.</returns>
+    /// <returns><see langword="false"/> when the access rules of the file changed meanwhile.</returns>
     /// <exception cref="IOException">The file changed since it was read.</exception>
     /// <exception cref="UnauthorizedAccessException">The access rules of the file cannot be kept.</exception>
     [SupportedOSPlatform("windows")]
-    private Task<bool> TryReplaceOnWindowsAsync(string temporaryPath, CancellationToken cancellationToken)
+    private async Task<bool> TryReplaceOnWindowsAsync(string temporaryPath, CancellationToken cancellationToken)
     {
         var access = new WindowsReplacementAccess(path, temporaryPath, keepAccess);
         ThrowIfGone(access.FileExists);
-        return OrDeleteAsync(temporaryPath, WriteAndMoveAsync, access.TakeBack);
+
+        var stream = access.Create();
+        await using (stream.ConfigureAwait(false))
+            return await OrDeleteAsync(temporaryPath, WriteAndMoveAsync, () => access.TakeBack(stream)).ConfigureAwait(false);
 
         async Task<bool> WriteAndMoveAsync()
         {
-            var stream = access.Create();
-            await using (stream.ConfigureAwait(false))
-            {
-                if (!access.TryGive(_copyInherited))
-                {
-                    _copyInherited = true;
-                    return false;
-                }
+            await FillAsync(stream, temporaryPath, cancellationToken).ConfigureAwait(false);
+            if (!access.IsUnchanged(stream))
+                return false;
 
-                await FillAsync(stream, temporaryPath, cancellationToken).ConfigureAwait(false);
-            }
-
-            return await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged()), cancellationToken).ConfigureAwait(false);
+            access.Give(stream);
+            return await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged(stream)), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -249,16 +246,17 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns><see langword="true"/> when it holds exactly these bytes.</returns>
     private async Task<bool> HoldsAsync(byte[] expected, CancellationToken cancellationToken)
-        => (await BaselineReader.ReadAllBytesSharedAsync(path, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(expected);
+        => (await BaselineReader.ReadAllBytesOnceAsync(path, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(expected);
 
-    /// <summary>Refuses a file that was read and is gone, before anything is written: a temporary file with the defaults of a
-    /// new file could show the content to more users than the file did.</summary>
+    /// <summary>Refuses a file that was there and is gone, before anything is written: neither the access it had nor that of a
+    /// new file is right for its content then, and either can let in someone whom the other kept out.</summary>
     /// <param name="exists">Whether the file exists.</param>
     /// <exception cref="IOException">The file is gone.</exception>
     private void ThrowIfGone(bool exists)
     {
-        if (!exists && replacing is not null)
+        if (!exists && (_existed || replacing is not null))
             throw Changed();
+        _existed = exists;
     }
 
     /// <summary>Returns the exception for a file that changed while accept mode was writing it.</summary>

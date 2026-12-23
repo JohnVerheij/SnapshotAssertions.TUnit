@@ -914,17 +914,18 @@ UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes t
 folder that then replaces the source file. The file keeps who can read it:
 
 - accept mode reads the source file's access first (its mode and access list on Linux and macOS, its access rules on
-  Windows), and the temporary file lets no one else in. It is created for its user only. On Linux and macOS it gets the
-  access once it is written; on Windows it gets the rules while it is empty, before anyone else can read or write it.
-  Rules that the source file inherits from another folder than its own (it is a link, or was moved there) become rules of
-  its own. A folder can let no one give a file rules of its own, as on some file servers: there a source file with the
-  folder's rules is replaced by one that has them too, and one with other rules is refused with an
-  `UnauthorizedAccessException`;
+  Windows), and the temporary file lets no one else in: it is created for its user only, and gets the access once it is
+  written. On Windows no other program can read or write it before it replaced the source file, also when the folder's
+  rules change meanwhile. A program that opens the source file in the instant after that can find it in use, and has to
+  try again, as the comparisons of this package do;
+- on Windows rules that the source file inherits stay inherited. A folder can let no one give a file rules of its own, as
+  on some file servers: there a source file with the folder's rules is replaced by one that has them too, and one with
+  other rules is refused with an `UnauthorizedAccessException`;
 - the access is read again once the temporary file is written, and just before each attempt to replace the source file
   (another process can block one for a moment). When it is another one by then, accept mode starts over with a new
-  temporary file, and when that keeps happening it fails with an `IOException`. So a change of the access meanwhile is
-  kept; only one after the last read, when the content of the source file is checked once more and the file is replaced,
-  is not. Nor is a change noticed that is undone before the next read;
+  temporary file, and when that keeps happening, or the source file is gone, it fails with an `IOException`. So a change of
+  the access meanwhile is kept; only one after the last read, when the content of the source file is checked once more and
+  the file is replaced, is not. Nor is a change noticed that is undone before the next read;
 - on macOS an entry that the folder passes on to new files holds from the creation of the temporary file until accept
   mode removes it, before anything is written: a user it lets in could open the file in that instant, and keep it open;
 - when the new file gets a group other than the source file's (Linux, macOS), or a container has no number for the group,

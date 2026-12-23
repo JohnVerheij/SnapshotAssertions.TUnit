@@ -1,24 +1,30 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace SnapshotAssertions;
 
 /// <summary>
-/// The access rules of a file on Windows that accept mode replaces, for the temporary file that replaces it. Rules that the
-/// replaced file inherits are the same on the temporary file when both take them from one folder, and stay inherited.
-/// Otherwise (the target of a link, or a file that was moved into the folder with the rules of its old one) the temporary
-/// file gets a copy of every rule and inherits none, so that the folder lets no one in whom the replaced file kept out.
+/// The access rules of a file on Windows that accept mode replaces, for the temporary file that replaces it. That gets the
+/// same rules, with the same one first where two of them differ on a user, and the ones that the replaced file inherits stay
+/// inherited, also when its folder passes on others (it was moved there): a later change of the folder's rules reaches the
+/// replacement as it would have reached the file. Only for a link, whose target can inherit its rules in another folder, they
+/// become rules of the replacement's own.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsReplacementAccess
 {
     /// <summary>The rules, as text, of a file on a file system that has none.</summary>
     internal const string NoRules = "none";
+
+    /// <summary><c>DACL_SECURITY_INFORMATION</c>: the part of a security descriptor with the access rules.</summary>
+    private const int AccessRules = 4;
 
     /// <summary>The refusal for a file whose rules its replacement cannot get, with <c>{0}</c> for the file.</summary>
     private static readonly CompositeFormat RulesCannotBeKept = CompositeFormat.Parse("The access rules of '{0}' cannot be kept: its folder does not let this user give a new file other rules than the folder's. Nothing was written.");
@@ -41,7 +47,7 @@ internal sealed class WindowsReplacementAccess
     /// <summary>Why the temporary file could not be created with rules of its own, or <see langword="null"/>.</summary>
     private UnauthorizedAccessException? _denied;
 
-    /// <summary>The rules that the temporary file got, as text.</summary>
+    /// <summary>The rules that the temporary file got, as text, or <see langword="null"/> before that.</summary>
     private string? _given;
 
     /// <summary>Reads the rules of the file to replace.</summary>
@@ -65,8 +71,8 @@ internal sealed class WindowsReplacementAccess
 
     /// <summary>Creates the temporary file for its user only, or with the rules of its folder when there are none to give. Also
     /// with those when the folder lets no one give a file rules of its own, as on a file server that passes on a rule for the
-    /// owner of a file (<c>OWNER RIGHTS</c>) without the right to change them. Until the stream is closed, no one else can read
-    /// or write it.</summary>
+    /// owner of a file (<c>OWNER RIGHTS</c>) without the right to change them. Whatever its rules are or become, no one else can
+    /// read or write it until the stream is closed; it can be moved and deleted.</summary>
     /// <returns>The stream to write it.</returns>
     /// <exception cref="UnauthorizedAccessException">This user may not create a file in the folder.</exception>
     internal FileStream Create()
@@ -75,7 +81,7 @@ internal sealed class WindowsReplacementAccess
         {
             try
             {
-                return new FileInfo(_temporaryPath).Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.Asynchronous, OwnerOnly());
+                return new FileInfo(_temporaryPath).Create(FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.ReadPermissions | FileSystemRights.ChangePermissions, FileShare.Delete, 4096, FileOptions.Asynchronous, OwnerOnly());
             }
             catch (UnauthorizedAccessException exception)
             {
@@ -83,50 +89,75 @@ internal sealed class WindowsReplacementAccess
             }
         }
 
-        return new FileStream(_temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous);
+        return new FileStream(_temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.Delete, 4096, FileOptions.Asynchronous);
     }
 
-    /// <summary>Gives the temporary file, which is still empty, the rules of the file to replace, if it has any.</summary>
-    /// <param name="copyInherited">Whether the rules that the replaced file inherits become the temporary file's own.</param>
-    /// <returns><see langword="false"/> when they must: Windows makes the inherited rules itself, and they are not those of the
-    /// replaced file. The folder passes on others, or the replaced file has them before its own ones, which matters as the
-    /// first rule for a user decides. Someone whom these rules let in can have opened the temporary file by now, to change
-    /// its rules later: it must not be used.</returns>
+    /// <summary>Gives the temporary file the rules of the file to replace, if it has any.</summary>
+    /// <param name="temporary">The temporary file, open.</param>
+    /// <exception cref="IOException">The rules cannot be set.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder lets no one give a file rules of its own, and those that it
     /// passes on are not the rules of the replaced file.</exception>
-    internal bool TryGive(bool copyInherited)
+    internal void Give(FileStream temporary)
     {
-        if (!_keep)
-            return true;
+        if (_rules is null)
+            return;
 
-        if (_denied is not null)
-        {
-            _given = RulesOf(_temporaryPath);
-            return string.Equals(_given, _replaced, StringComparison.Ordinal) ? true : throw new UnauthorizedAccessException(string.Format(CultureInfo.InvariantCulture, RulesCannotBeKept, MessageText.EscapeLineBreaks(_path)), _denied);
-        }
-
-        var inherits = false;
-        if (_rules is not null)
-        {
-            inherits = !copyInherited && !_rules.AreAccessRulesProtected && new FileInfo(_path).LinkTarget is null;
-            new FileInfo(_temporaryPath).SetAccessControl(ReplacementAccess(_rules, inherits));
-        }
-
-        _given = RulesOf(_temporaryPath);
-        return !inherits || string.Equals(_given, _replaced, StringComparison.Ordinal);
+        if (_denied is null)
+            Set(temporary.SafeFileHandle, RulesToGive(_rules, new FileInfo(_path).LinkTarget is not null), _path);
+        _given = RulesOf(temporary.GetAccessControl());
+        if (_denied is not null && !string.Equals(_given, _replaced, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException(string.Format(CultureInfo.InvariantCulture, RulesCannotBeKept, MessageText.EscapeLineBreaks(_path)), _denied);
     }
 
     /// <summary>Returns whether the file to replace still has the rules it had, or is still not there, and the temporary file
-    /// the ones it got.</summary>
+    /// the ones it got, if it got any. Those are read from the open file, which always works, so they are never assumed.</summary>
+    /// <param name="temporary">The temporary file, open.</param>
     /// <returns><see langword="false"/> when one of them has others now, unless there are none to keep.</returns>
-    internal bool IsUnchanged()
-        => !_keep || (string.Equals(RulesOf(_path), _replaced, StringComparison.Ordinal) && string.Equals(RulesOf(_temporaryPath), _given, StringComparison.Ordinal));
+    internal bool IsUnchanged(FileStream temporary)
+        => !_keep || (string.Equals(RulesOf(_path), _replaced, StringComparison.Ordinal) && (_given is null || string.Equals(RulesOf(temporary.GetAccessControl()), _given, StringComparison.Ordinal)));
 
-    /// <summary>Makes a temporary file that got rules its user's only again, so that its user can delete it.</summary>
-    internal void TakeBack()
+    /// <summary>Makes a temporary file with rules of its own its user's only again, so that its user can delete it.</summary>
+    /// <param name="temporary">The temporary file, open.</param>
+    /// <exception cref="IOException">The rules cannot be set.</exception>
+    internal void TakeBack(FileStream temporary)
     {
-        if (_rules is not null)
-            new FileInfo(_temporaryPath).SetAccessControl(OwnerOnly());
+        if (_rules is not null && _denied is null)
+            Set(temporary.SafeFileHandle, OwnerOnly().GetSecurityDescriptorBinaryForm(), _path);
+    }
+
+    /// <summary>Sets the access rules of an open file, exactly as given.</summary>
+    /// <param name="file">The file, opened with the right to change its rules.</param>
+    /// <param name="rules">The rules, as a security descriptor in its binary form.</param>
+    /// <param name="replaced">The replaced file, for the message of a failure.</param>
+    /// <exception cref="IOException">The rules cannot be set.</exception>
+    internal static void Set(SafeFileHandle file, byte[] rules, string replaced)
+    {
+        if (WindowsNativeMethods.SetKernelObjectSecurity(file, AccessRules, rules) is 0)
+            throw new IOException(string.Format(CultureInfo.InvariantCulture, "The access rules of '{0}' cannot be given to its replacement (error {1}).", MessageText.EscapeLineBreaks(replaced), Marshal.GetLastPInvokeError()));
+    }
+
+    /// <summary>Returns the rules for the temporary file.</summary>
+    /// <param name="replaced">The replaced file's rules.</param>
+    /// <param name="own">Whether the rules that the replaced file inherits become the temporary file's own.</param>
+    /// <returns>The rules, as a security descriptor in its binary form.</returns>
+    internal static byte[] RulesToGive(FileSecurity replaced, bool own)
+    {
+        var rules = new RawSecurityDescriptor(replaced.GetSecurityDescriptorBinaryForm(), 0);
+        var flags = rules.ControlFlags;
+        if (own)
+        {
+            flags |= ControlFlags.DiscretionaryAclProtected;
+            foreach (var rule in rules.DiscretionaryAcl ?? new RawAcl(GenericAcl.AclRevision, 0))
+                rule.AceFlags &= ~AceFlags.Inherited;
+        }
+
+        // The system keeps the flag for inherited rules only together with the request to set it.
+        if (flags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited))
+            flags |= ControlFlags.DiscretionaryAclAutoInheritRequired;
+        rules.SetFlags(flags);
+        var bytes = new byte[rules.BinaryLength];
+        rules.GetBinaryForm(bytes, 0);
+        return bytes;
     }
 
     /// <summary>
@@ -183,20 +214,6 @@ internal sealed class WindowsReplacementAccess
             return RulesOf(access);
 
         return exists ? NoRules : null;
-    }
-
-    /// <summary>Returns the rules for a replacement: the replaced file's.</summary>
-    /// <param name="replaced">The replaced file's rules.</param>
-    /// <param name="inherits">Whether the replacement inherits the rules that the replaced file inherits, rather than getting
-    /// them as its own.</param>
-    /// <returns>The rules.</returns>
-    private static FileSecurity ReplacementAccess(FileSecurity replaced, bool inherits)
-    {
-        var access = new FileSecurity();
-        access.SetSecurityDescriptorBinaryForm(replaced.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
-        if (!inherits && !replaced.AreAccessRulesProtected)
-            access.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
-        return access;
     }
 
     /// <summary>Reads the access rules of a file, or of the file a link leads to.</summary>

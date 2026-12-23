@@ -99,7 +99,7 @@ internal readonly record struct UnixReplacementAccess(UnixFileMode Mode, bool Li
     /// <param name="inOneGroup">Whether it belongs to the replaced file's group.</param>
     /// <returns><see langword="false"/> when the replacement must be its user's only: it does not have the list of the
     /// replaced file, or that is not known. A list cannot be set in a container whose user namespace has no number for a user
-    /// in it: a failing test still gets its actual file, and no one gains access. The mode for its user only also shuts out
+    /// in it: accept mode still writes the file, and no one gains access. The mode for its user only also shuts out
     /// an entry that could not be removed.</returns>
     [SupportedOSPlatform("linux")]
     internal bool GiveListOnLinux(SafeFileHandle temporary, bool inOneGroup)
