@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -22,6 +23,18 @@ internal static class UnixAccessLists
 
     /// <summary>The most bytes an extended attribute can have on Linux (<c>XATTR_SIZE_MAX</c>).</summary>
     private const int LinuxMaxSize = 65_536;
+
+    /// <summary>The bytes before the first entry of an access list on Linux: its version.</summary>
+    private const int LinuxHeaderSize = 4;
+
+    /// <summary>The bytes of an entry on Linux: a tag and permissions of two bytes each, and a user's or group's number.</summary>
+    private const int LinuxEntrySize = 8;
+
+    /// <summary><c>ACL_MASK</c>: the entry with the most that the list gives to anyone but the owner and other users.</summary>
+    private const ushort LinuxMask = 0x10;
+
+    /// <summary><c>ACL_OTHER</c>: the entry of other users.</summary>
+    private const ushort LinuxOthers = 0x20;
 
     /// <summary><c>ENODATA</c> on Linux: the file has no such attribute.</summary>
     private const int LinuxNoAttribute = 61;
@@ -90,6 +103,24 @@ internal static class UnixAccessLists
             pinned.Free();
             Marshal.FreeCoTaskMem(name);
         }
+    }
+
+    /// <summary>Returns an access list of Linux as it is on a file whose mode gives nothing to the group and other users: its
+    /// mask and its entry of other users give nothing, so that it lets no one but the owner in. Setting the mode of the file
+    /// the list was read from sets both again, and makes it that list exactly.</summary>
+    /// <param name="list">The attribute's bytes, whose numbers are little-endian on every processor.</param>
+    /// <returns>The closed list, in bytes of its own; bytes that are no list stay as they are.</returns>
+    [SupportedOSPlatform("linux")]
+    internal static byte[] ClosedOnLinux(byte[] list)
+    {
+        byte[] closed = [.. list];
+        for (var entry = LinuxHeaderSize; entry + LinuxEntrySize <= closed.Length; entry += LinuxEntrySize)
+        {
+            if (BinaryPrimitives.ReadUInt16LittleEndian(closed.AsSpan(entry)) is LinuxMask or LinuxOthers)
+                BinaryPrimitives.WriteUInt16LittleEndian(closed.AsSpan(entry + sizeof(ushort)), 0);
+        }
+
+        return closed;
     }
 
     /// <summary>Copies the extended access list of a file onto an open file on macOS: an empty list when it has none, which

@@ -993,6 +993,50 @@ internal sealed class AtomicFileTests
         }
     }
 
+    /// <summary>On Linux the access list lets no one in from the moment it is set: only the mode that the temporary file gets
+    /// once it is written opens it, and makes it the replaced file's list exactly.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task CopyAccess_ListClosedUntilTheModeIsSet_Linux(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip.Test("Access lists of Linux.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            var temp = Path.Combine(folder, "temporary.tmp");
+            await File.WriteAllTextAsync(path, "old", ct);
+            await File.WriteAllTextAsync(temp, "", ct);
+            if (!SetLinuxList(path, "system.posix_acl_access", user: 54321, others: 4))
+            {
+                Skip.Test("A file system without access lists.");
+                return;
+            }
+
+            var list = LinuxList(path)!;
+            using var handle = File.OpenHandle(temp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+
+            var mode = await AtomicFile.CopyAccessOnLinuxAsync(path, temp, handle, new AtomicFile.UnixAccess(File.GetUnixFileMode(path), ListRead: true, list), ct);
+            var untilWritten = File.GetUnixFileMode(temp);
+            var hasList = LinuxList(temp) is not null;
+            File.SetUnixFileMode(handle, mode);
+
+            await Assert.That(OctalText(untilWritten)).IsEqualTo("600");
+            await Assert.That(hasList).IsTrue();
+            await Assert.That(OctalText(mode)).IsEqualTo("644");
+            await Assert.That(Convert.ToHexString(LinuxList(temp)!)).IsEqualTo(Convert.ToHexString(list));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>On Linux a replacement whose access list is not known or cannot be set (its bytes are not a list, as the list
     /// of another user namespace) is its user's only, without the entries of its folder; one of a file that is known to have
     /// no list keeps the mode.</summary>

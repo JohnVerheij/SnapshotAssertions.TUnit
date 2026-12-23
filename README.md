@@ -911,8 +911,8 @@ that is neither the compiled text nor that text as accept mode rewrote it (edite
 older text) is refused rather than searched: rebuild and run again. Accept mode re-reads the file for each rewrite.
 The rest of the file keeps every byte, its encoding and its byte order mark (a source file is read as UTF-8, or as
 UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes through a temporary file in the same
-folder that then replaces the source file. The file keeps who can read it, and the temporary file is never more open
-than the source file was when the write began:
+folder that then replaces the source file. The file keeps who can read it, and the temporary file lets no one in whom
+the source file did not let in when its access was last copied:
 
 - on Windows it gets the source file's access rules before anything is written to it. Rules that the source file inherits
   from another folder than its own (it is a link, or was moved there) become rules of its own, as can rules that change
@@ -924,8 +924,8 @@ than the source file was when the write began:
 - when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
   both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
   cannot be copied, as in a rootless container that has no number for a user in the list;
-- the access is copied again just before the new file replaces the source file, so a change of it meanwhile is kept; only
-  a change in the very instant of the replacement is not;
+- the access is copied again just before each attempt to replace the source file (another process can block one for a
+  moment), so a change of it meanwhile is kept; only a change in the very instant of the replacement is not;
 - on Linux and macOS the new file belongs to the user running the tests. Run accept mode as the user who owns the files,
   not as the root user in a container, or that user can lose access to them.
 

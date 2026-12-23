@@ -17,19 +17,19 @@ namespace SnapshotAssertions;
 /// target frameworks) can meet a transient sharing failure on Windows, which the move rides out by trying again; the last
 /// writer wins.
 /// <para>
-/// The new file keeps who can read and write the file it replaces, and the temporary file is never more open than that
-/// file was when the write began, so that neither opens the content to anyone the replaced file did not. On Windows it gets
-/// the replaced file's access rules (<see cref="WindowsReplacementAccess"/>; a move would otherwise leave the folder's
-/// inherited rules) before anything is written to it. On Linux and macOS it is created for its user only; before anything
-/// is written to it, it gets the replaced file's access list (<see cref="UnixAccessLists"/>): an exact copy, or none for a
-/// file without one, so that entries the folder passes on to a new file let no one in; and it gets the replaced file's mode
-/// before it replaces it. On Linux the list lets no one in until then, as the mode limits it. A replacement in another
-/// group gets less where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list
-/// cannot be copied is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before
-/// each attempt to replace the file, so that a change of it meanwhile is kept; only a change in the instant between that
-/// copy and the replace is not. A file that does not exist yet, or that another evaluation deletes before its access is
-/// read, gets the defaults of the folder and the process, as any new file does. For a link, the replaced file is the
-/// file it leads to; the link itself becomes a file.
+/// The new file keeps who can read and write the file it replaces, and the temporary file lets no one in whom that file
+/// did not let in when its access was last copied. On Windows it gets the replaced file's access rules
+/// (<see cref="WindowsReplacementAccess"/>; a move would otherwise leave the folder's inherited rules) before anything
+/// is written to it. On Linux and macOS it is created for its user only; before anything is written to it, it gets the
+/// replaced file's access list (<see cref="UnixAccessLists"/>): an exact copy, or none for a file without one, so that
+/// entries the folder passes on to a new file let no one in; and it gets the replaced file's mode before it replaces it.
+/// On Linux the list is closed until then (<see cref="UnixAccessLists.ClosedOnLinux"/>). A replacement in another group
+/// gets less where the group makes a difference (<see cref="ReplacementModeAsync"/>), and one whose access list cannot
+/// be copied is its user's only (<see cref="CopyAccessOnLinuxAsync"/>). The access is copied again just before each
+/// attempt to replace the file, so that a change of it meanwhile is kept; only a change in the instant between that copy
+/// and the replace is not. A file that does not exist yet, or that another evaluation deletes before its access is read,
+/// gets the defaults of the folder and the process, as any new file does. For a link, the replaced file is the file it
+/// leads to; the link itself becomes a file.
 /// </para>
 /// </summary>
 internal static class AtomicFile
@@ -47,8 +47,7 @@ internal static class AtomicFile
     /// <summary>The refusal for a file that changed while accept mode wrote it, with <c>{0}</c> for the file.</summary>
     private static readonly CompositeFormat ChangedMeanwhile = CompositeFormat.Parse("The file '{0}' changed while accept mode was writing it, as when an editor saves it: nothing was written. Build and run the tests again.");
 
-    /// <summary>The mode a temporary file that replaces a file has until it is written: its user's only. It is set again once
-    /// the file has its access list, which on Linux sets the mode too; the list then lets no one in.</summary>
+    /// <summary>The mode a temporary file that replaces a file has until it is written: its user's only.</summary>
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
     /// <summary>Writes a file atomically, keeping who can read it.</summary>
@@ -178,9 +177,6 @@ internal static class AtomicFile
         await using (stream.ConfigureAwait(false))
         {
             UnixFileMode? mode = replaced is { } kept ? await CopyAccessAsync(path, tempPath, stream.SafeFileHandle, kept, cancellationToken).ConfigureAwait(false) : null;
-            // Closed again: on Linux a list sets the mode too, and would let in someone whom the file keeps out by now.
-            if (mode is not null)
-                File.SetUnixFileMode(stream.SafeFileHandle, PrivateFile);
             if (created is not null)
                 await created(tempPath).ConfigureAwait(false);
             await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
@@ -222,11 +218,14 @@ internal static class AtomicFile
     }
 
     /// <summary>
-    /// The access of a replacement on Linux. An access list there goes with the file's group: the mode's permissions for the
-    /// group are then the most that the list gives to anyone but the owner, not what the group itself has. So a replacement
-    /// in another group does not get the list, and is its user's only. So is one whose list cannot be read or set, as in a
-    /// container whose user namespace has no number for a user in the list: a failing test still gets its actual file, and
-    /// no one gains access. That mode also shuts out every entry of a list that could not be removed.
+    /// The access of a replacement on Linux. A list sets the mode too, so it is set closed
+    /// (<see cref="UnixAccessLists.ClosedOnLinux"/>): opened for an instant, it could let in someone who then keeps the
+    /// file open and reads what is written to it. The mode that this returns opens it. An access list goes with the
+    /// file's group: the mode's permissions for the group are then the most that the list gives to anyone but the owner,
+    /// not what the group itself has. So a replacement in another group does not get the list, and is its user's only.
+    /// So is one whose list cannot be read or set, as in a container whose user namespace has no number for a user in
+    /// the list: a failing test still gets its actual file, and no one gains access. That mode also shuts out every
+    /// entry of a list that could not be removed.
     /// </summary>
     /// <param name="path">The replaced file.</param>
     /// <param name="tempPath">The temporary file.</param>
@@ -239,7 +238,7 @@ internal static class AtomicFile
     {
         if (replaced is { ListRead: true, List: { } list }
             && await InOneGroupAsync(path, tempPath, cancellationToken).ConfigureAwait(false)
-            && UnixAccessLists.TryWriteOnLinux(temporary, list))
+            && UnixAccessLists.TryWriteOnLinux(temporary, UnixAccessLists.ClosedOnLinux(list)))
         {
             return replaced.Mode;
         }
