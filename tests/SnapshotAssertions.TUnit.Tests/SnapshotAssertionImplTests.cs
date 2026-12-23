@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using SnapshotAssertions.TUnit;
+using TUnit.Core.Enums;
 
 namespace SnapshotAssertions.TUnit.Tests;
 
@@ -314,11 +315,11 @@ internal sealed class SnapshotAssertionImplTests
         try
         {
             var core = await SnapshotAssertionImpl.EvaluateAsync(
-                "actual\n", null, SnapshotOptions.Default, paths, null, ct).ConfigureAwait(false);
+                "actual\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths), ct).ConfigureAwait(false);
             var projectPath = Path.Combine(root, "proj", "Snapshots", "x.expected.txt");
 
             var result = await SnapshotAssertionImpl.EvaluateAsync(
-                "actual\n", null, SnapshotOptions.Default, paths, projectPath, ct).ConfigureAwait(false);
+                "actual\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, projectPath), ct).ConfigureAwait(false);
 
             await Assert.That(core.IsPassed).IsFalse();
             await Assert.That(core.Message).DoesNotContain("Project baseline:");
@@ -338,12 +339,165 @@ internal sealed class SnapshotAssertionImplTests
         try
         {
             var result = await SnapshotAssertionImpl.EvaluateAsync(
-                "expected\n", null, SnapshotOptions.Default, paths, "ignored", ct).ConfigureAwait(false);
+                "expected\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, "ignored"), ct).ConfigureAwait(false);
 
             await Assert.That(result.IsPassed).IsTrue();
         }
         finally
         {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Accept mode with a known project folder also names the copy in the test output directory, for a default name
+    /// and a <c>.WithName(...)</c> one.</summary>
+    [Test]
+    [Arguments(null)]
+    [Arguments("named")]
+    public async Task Resolve_AcceptModeOn_KnownProject_ReportsOutputCopy(string? name, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var root = CreateTempDirectory();
+        try
+        {
+            var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+            var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+
+            var resolved = SnapshotAssertionImpl.Resolve(null, name, true, output, project);
+
+            await Assert.That(resolved.Paths.ExpectedFilePath).IsEqualTo(resolved.ProjectBaselinePath);
+            await Assert.That(resolved.OutputCopy).IsEqualTo(SnapshotAssertionImpl.Resolve(null, name, false, output, project).Paths);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>No output copy outside accept mode, for an explicit path, and when the build recorded no project folder: a
+    /// project file above the output directory does not say that a build copies the baseline.</summary>
+    [Test]
+    [Arguments(false, false, true)]
+    [Arguments(true, true, true)]
+    [Arguments(true, false, false)]
+    public async Task Resolve_NothingToUpdate_HasNoOutputCopy(bool acceptMode, bool explicitPath, bool knownProject, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var root = CreateTempDirectory();
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(root, "p.csproj"), "<Project />", ct);
+            var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+
+            var resolved = SnapshotAssertionImpl.Resolve(
+                explicitPath ? Path.Combine(root, "golden.txt") : null, "named", acceptMode, output, knownProject ? root : null);
+
+            await Assert.That(resolved.OutputCopy).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A snapshot that passed in accept mode is written to the output copy, whether that is missing (with its
+    /// folder), old or already the same, and the actual file of an earlier failing run is deleted.</summary>
+    [Test]
+    [Arguments(null)]
+    [Arguments("old\n")]
+    [Arguments("expected\n")]
+    public async Task EvaluateAsync_Passed_UpdatesOutputCopy(string? before, CancellationToken ct)
+    {
+        var (root, paths) = await CreateMismatchAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var copy = SnapshotFileResolver.ResolveByName(Path.Combine(root, "out", "Snapshots"), "x");
+            if (before is not null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(copy.ExpectedFilePath)!);
+                await File.WriteAllTextAsync(copy.ExpectedFilePath, before, ct).ConfigureAwait(false);
+                await File.WriteAllTextAsync(copy.ActualFilePath, "expected\n", ct).ConfigureAwait(false);
+            }
+
+            var result = await SnapshotAssertionImpl.EvaluateAsync(
+                "expected\r\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, OutputCopy: copy), ct).ConfigureAwait(false);
+
+            await Assert.That(result.IsPassed).IsTrue();
+            await Assert.That(await File.ReadAllTextAsync(copy.ExpectedFilePath, ct)).IsEqualTo("expected\n");
+            await Assert.That(File.Exists(copy.ActualFilePath)).IsFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A snapshot that failed leaves the output copy as it is.</summary>
+    [Test]
+    public async Task EvaluateAsync_Failed_LeavesOutputCopy(CancellationToken ct)
+    {
+        var (root, paths) = await CreateMismatchAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var copy = SnapshotFileResolver.ResolveByName(Path.Combine(root, "out"), "x");
+
+            var result = await SnapshotAssertionImpl.EvaluateAsync(
+                "actual\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, OutputCopy: copy), ct).ConfigureAwait(false);
+
+            await Assert.That(result.IsPassed).IsFalse();
+            await Assert.That(File.Exists(copy.ExpectedFilePath)).IsFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>The baseline itself is accepted, so an output copy that cannot be written does not fail the test.</summary>
+    [Test]
+    public async Task EvaluateAsync_OutputFolderCannotBeMade_Passes(CancellationToken ct)
+    {
+        var (root, paths) = await CreateMismatchAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var notAFolder = Path.Combine(root, "out");
+            await File.WriteAllTextAsync(notAFolder, "a file", ct).ConfigureAwait(false);
+
+            var result = await SnapshotAssertionImpl.EvaluateAsync(
+                "expected\n", null, SnapshotOptions.Default,
+                new ResolvedSnapshot(paths, OutputCopy: SnapshotFileResolver.ResolveByName(notAFolder, "x")), ct).ConfigureAwait(false);
+
+            await Assert.That(result.IsPassed).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A build copies a read-only baseline as a read-only file, which Windows does not let anyone replace: the test
+    /// passes and the copy stays as it is.</summary>
+    [Test]
+    [RunOn(OS.Windows)]
+    public async Task EvaluateAsync_ReadOnlyOutputCopy_PassesAndLeavesIt(CancellationToken ct)
+    {
+        var (root, paths) = await CreateMismatchAsync(ct).ConfigureAwait(false);
+        var copy = SnapshotFileResolver.ResolveByName(root, "copy");
+        await File.WriteAllTextAsync(copy.ExpectedFilePath, "old\n", ct).ConfigureAwait(false);
+        File.SetAttributes(copy.ExpectedFilePath, FileAttributes.ReadOnly);
+        try
+        {
+            var result = await SnapshotAssertionImpl.EvaluateAsync(
+                "expected\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, OutputCopy: copy), ct).ConfigureAwait(false);
+
+            await Assert.That(result.IsPassed).IsTrue();
+            await Assert.That(await File.ReadAllTextAsync(copy.ExpectedFilePath, ct)).IsEqualTo("old\n");
+        }
+        finally
+        {
+            File.SetAttributes(copy.ExpectedFilePath, FileAttributes.Normal);
             Directory.Delete(root, recursive: true);
         }
     }

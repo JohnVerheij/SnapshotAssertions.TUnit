@@ -817,7 +817,7 @@ Three modes, in order of preference:
    on Azure Pipelines use `SNAPSHOT_ACCEPT_IN_CI`.
 
 Step 3 (`SNAPSHOT_ACCEPT=1`) writes a default-named or `.WithName(...)` baseline directly into the
-**source** `Snapshots/` folder, not the test binary's output directory, so the committed baseline is updated in
+**source** `Snapshots/` folder, so the committed baseline is updated in
 place even under `dotnet test --no-build`. Since v0.9.0 that folder is the project's `Snapshots/` folder as
 recorded by the package's build targets (the runtime option `SnapshotAssertions.ProjectDirectory`), so it also works
 when the output directory is outside the project folder (for example with `UseArtifactsOutput`, `dotnet test -o` or
@@ -832,6 +832,12 @@ is itself a symbolic link becomes a regular file; the file it leads to is not ch
 `.AtPath(...)` or `MatchesSnapshotFile(path)` is always written at that path. For steps 1 and 2 you copy the
 `.actual.txt` from the output directory over the `.expected.txt` in the source `Snapshots/` folder yourself (the
 failure message's `Project baseline:` line gives that path); the next build picks up the new committed baseline.
+
+Since v0.12.0 step 3 also writes the baseline's copy in the test binary's output directory, which a normal run reads, so
+the next `dotnet test --no-build` passes; before, that run failed until a build had copied the baseline. Each target
+framework has its own output directory, so only those whose tests ran in accept mode are updated. The copy is written
+only when the package's build targets are imported, because they are what makes a build copy the baseline, and one that
+cannot be written, such as a read-only file on Windows, is left for the next build.
 
 ## Inline snapshots
 
