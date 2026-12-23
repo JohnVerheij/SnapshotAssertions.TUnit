@@ -756,8 +756,9 @@ internal sealed class AtomicFileTests
         }
     }
 
-    /// <summary>On Linux an access list that is taken off the file while its replacement is written is not on the
-    /// replacement, and the list's mask is not left as the permissions of the file's group.</summary>
+    /// <summary>On Linux an access list that is taken off the file while its replacement is written lets no one read the
+    /// temporary file meanwhile and is not on the replacement, and the list's mask is not left as the permissions of the
+    /// file's group.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Replace_AccessListRemovedMeanwhile_Linux(CancellationToken ct)
@@ -780,14 +781,17 @@ internal sealed class AtomicFileTests
             }
 
             var hadList = false;
+            string? whileWritten = null;
             await AtomicFile.ReplaceAsync(path, "new"u8.ToArray(), keepAccess: true, replacing: null, created: temp =>
             {
                 hadList = LinuxList(temp) is not null;
+                whileWritten = OperatingSystem.IsWindows() ? null : OctalText(File.GetUnixFileMode(temp));
                 RemoveList(path);
                 return Task.CompletedTask;
             }, Move, ct);
 
             await Assert.That(hadList).IsTrue();
+            await Assert.That(whileWritten).IsEqualTo("600");
             await Assert.That(LinuxList(path)).IsNull();
             await Assert.That(OctalText(File.GetUnixFileMode(path))).IsEqualTo("600");
         }

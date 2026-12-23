@@ -912,7 +912,7 @@ older text) is refused rather than searched: rebuild and run again. Accept mode 
 The rest of the file keeps every byte, its encoding and its byte order mark (a source file is read as UTF-8, or as
 UTF-16 or UTF-32 when it starts with that byte order mark), and the write goes through a temporary file in the same
 folder that then replaces the source file. The file keeps who can read it, and the temporary file is never more open
-than the file it replaces:
+than the source file was when the write began:
 
 - on Windows it gets the source file's access rules before anything is written to it. Rules that the source file inherits
   from another folder than its own (it is a link, or was moved there) become rules of its own, as can rules that change
@@ -920,7 +920,7 @@ than the file it replaces:
 - on Linux and macOS it is created for its user only. Before anything is written to it, it gets an exact copy of the
   source file's access list, or none when the source file has none, so that the entries a folder passes on to a new file
   (a default access list on Linux, inherited entries on macOS) let no one in whom the source file kept out. It gets the
-  source file's mode before it replaces the file;
+  source file's mode before it replaces the file; on Linux the list lets no one in until then;
 - when the new file gets a group other than the source file's (Linux, macOS), the group and other users keep only what
   both had. On Linux a file with an access list is then its user's only, without the list; so is one whose access list
   cannot be copied, as in a rootless container that has no number for a user in the list;
