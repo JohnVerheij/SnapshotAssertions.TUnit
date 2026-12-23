@@ -1264,7 +1264,7 @@ internal sealed class AtomicFileTests
             }, ct)).Throws<IOException>().WithMessageContaining("changed while accept mode was writing it", StringComparison.Ordinal);
 
             await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path]);
-            await Assert.That(OperatingSystem.IsWindows() ? temporary!.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access) : OctalText(File.GetUnixFileMode(temporary!.SafeFileHandle)))
+            await Assert.That(OperatingSystem.IsWindows() ? Access(temporary!.GetAccessControl()) : OctalText(File.GetUnixFileMode(temporary!.SafeFileHandle)))
                 .IsEqualTo(before);
         }
         finally
@@ -1470,8 +1470,8 @@ internal sealed class AtomicFileTests
         }
     }
 
-    /// <summary>A file whose access does not let its user delete it cannot be replaced in a folder that does not either
-    /// (Windows, and macOS with a list that denies it). The temporary file, which has the same access by then, is deleted all
+    /// <summary>The temporary file of a file whose access does not let its user delete it, in a folder that does not either
+    /// (Windows, and macOS with a list that denies it), has the same access by the time that the write fails. It is deleted all
     /// the same.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
@@ -1499,11 +1499,11 @@ internal sealed class AtomicFileTests
                 await RunAsync("/bin/chmod", ["+a", "everyone deny delete", path], ct);
             }
 
-            await Assert.That(async () => await ReplaceAsync(path, replacing: null, created: null, move: (source, target) =>
+            await Assert.That(async () => await ReplaceAsync(path, replacing: null, created: null, move: (source, _) =>
             {
-                temporary ??= OperatingSystem.IsWindows() ? null : File.OpenHandle(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                Move(source, target);
-            }, ct)).Throws<Exception>();
+                temporary = OperatingSystem.IsWindows() ? null : File.OpenHandle(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                throw new InvalidOperationException("the move fails");
+            }, ct)).Throws<InvalidOperationException>();
 
             // On macOS the mode closed the file before the list went, which could also have kept someone out.
             if (!OperatingSystem.IsWindows())
@@ -1537,7 +1537,7 @@ internal sealed class AtomicFileTests
     }
 
     /// <summary>On Windows the temporary file is its user's only from its creation until it gets the rules of the file it
-    /// replaces, also in a folder that lets everyone in.</summary>
+    /// replaces, also in a folder that lets everyone in, and again once they are taken back.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Create_ItsUsersOnlyUntilItGetsTheRules_Windows(CancellationToken ct)
@@ -1565,6 +1565,9 @@ internal sealed class AtomicFileTests
                 await Assert.That(EveryoneReads(path)).IsTrue();
                 await Assert.That(Access(temporaryPath)).IsEqualTo(Access(path));
                 await Assert.That(itsUsersOnly).IsTrue();
+
+                access.TakeBack();
+                await Assert.That(IsItsUsersOnly(temporaryPath)).IsTrue();
             }
         }
         finally
@@ -2435,8 +2438,19 @@ internal sealed class AtomicFileTests
     /// <param name="path">The file.</param>
     /// <returns>The rules.</returns>
     [SupportedOSPlatform("windows")]
-    private static string Access(string path)
-        => new FileInfo(path).GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+    private static string Access(string path) => Access(ReadRules(path));
+
+    /// <summary>Returns access rules in the security descriptor language, without the flag <c>AI</c>: it says how a file got
+    /// its inherited rules, not whom they let in, and a new file does not have it in every folder.</summary>
+    /// <param name="rules">The rules.</param>
+    /// <returns>The rules as text.</returns>
+    [SupportedOSPlatform("windows")]
+    private static string Access(FileSecurity rules)
+    {
+        var text = rules.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        var first = text.IndexOf('(', StringComparison.Ordinal);
+        return first < 0 ? text : text[..first].Replace("AI", "", StringComparison.Ordinal) + text[first..];
+    }
 
     /// <summary>Returns a group other than a file's that this process may give the file to: another group of the user
     /// (<c>id -G</c>), or any group for the root user.</summary>
