@@ -24,6 +24,12 @@ internal static class SnapshotAssertionImpl
     internal const string ProjectDirectoryKey = "SnapshotAssertions.ProjectDirectory";
 
     /// <summary>
+    /// The runtime host configuration option the package's build targets set to <see langword="true"/> when they make the
+    /// build copy the baselines, and leave out when the project turned that off.
+    /// </summary>
+    internal const string CopiesBaselinesKey = "SnapshotAssertions.CopiesBaselines";
+
+    /// <summary>
     /// The running test's token, so that a test timeout also ends a file wait (a retry on a shared file, or another
     /// process's lock in accept mode); <see cref="CancellationToken.None"/> outside a test.
     /// </summary>
@@ -59,35 +65,9 @@ internal static class SnapshotAssertionImpl
             return AssertionResult.Failed(DescribeFailure(result, snapshot.ProjectBaselinePath));
 
         if (snapshot.OutputCopy is { } outputCopy)
-            await UpdateOutputCopyAsync(content, options, outputCopy, cancellationToken).ConfigureAwait(false);
+            await OutputCopy.UpdateAsync(snapshot.Paths.ExpectedFilePath, outputCopy, cancellationToken).ConfigureAwait(false);
 
         return AssertionResult.Passed;
-    }
-
-    /// <summary>
-    /// Accepts the content into the copy of the baseline in the test output directory as well, so that the next run
-    /// without a build (<c>dotnet test --no-build</c>), which reads that copy, passes. A copy that cannot be read or
-    /// written, such as a read-only one, is left as it is: the baseline itself is accepted, and the next build copies it.
-    /// </summary>
-    /// <param name="content">The scrubbed text.</param>
-    /// <param name="options">The comparison options.</param>
-    /// <param name="outputCopy">The paths in the test output directory.</param>
-    /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A task that completes when the copy is up to date or was left as it is.</returns>
-    private static async Task UpdateOutputCopyAsync(
-        string content,
-        SnapshotOptions options,
-        SnapshotPaths outputCopy,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            _ = await SnapshotEvaluator.EvaluateAsync(content, outputCopy, options, acceptModeOverride: true, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // The accepted baseline is in the project; only a run without a build would still read the old copy.
-        }
     }
 
     /// <summary>Applies a scrubber chain to the content, left to right with one shared
@@ -150,13 +130,13 @@ internal static class SnapshotAssertionImpl
     /// <exception cref="InvalidOperationException">No explicit name or path was supplied and
     /// no active TUnit test context is available.</exception>
     public static SnapshotPaths ResolvePaths(string? explicitPath, string? explicitName, bool? acceptModeOverride = null)
-        => Resolve(explicitPath, explicitName, acceptModeOverride, AppContext.BaseDirectory, GetProjectDirectory()).Paths;
+        => Resolve(explicitPath, explicitName, acceptModeOverride, AppContext.BaseDirectory, GetProjectDirectory(), BuildCopiesBaselines()).Paths;
 
     /// <summary>
     /// Resolves the snapshot paths and, for a default-named or <c>.WithName(...)</c> baseline whose project
     /// folder is known, the baseline path under the project's <c>Snapshots/</c> folder and, in accept mode, the copy in
-    /// the test output directory. Without a known project folder the build targets are not imported, so nothing says
-    /// that a build copies the baseline: a copy written here would let this machine pass where a clean one fails.
+    /// the test output directory. That copy is only for a project whose build makes it: written for another, it would let
+    /// this machine pass where a clean one has no baseline.
     /// </summary>
     /// <param name="explicitPath">An explicit baseline file path, or <see langword="null"/>.</param>
     /// <param name="explicitName">An explicit snapshot name, or <see langword="null"/>.</param>
@@ -165,8 +145,11 @@ internal static class SnapshotAssertionImpl
     /// <param name="baseDirectory">The runtime base directory, normally <see cref="AppContext.BaseDirectory"/>.</param>
     /// <param name="projectDirectory">The project directory recorded by the build, normally from
     /// <see cref="GetProjectDirectory"/>; <see langword="null"/> or a missing directory means unknown.</param>
+    /// <param name="buildCopiesBaselines">Whether the package's build targets copy the baselines, normally from
+    /// <see cref="BuildCopiesBaselines"/>.</param>
     /// <returns>The paths, plus the project-side baseline path and the output copy (both <see langword="null"/> for an
-    /// explicit path or an unknown project folder, the copy also outside accept mode).</returns>
+    /// explicit path or an unknown project folder, the copy also outside accept mode and when the build does not make
+    /// it).</returns>
     /// <exception cref="InvalidOperationException">No explicit name or path was supplied and
     /// no active TUnit test context is available.</exception>
     internal static ResolvedSnapshot Resolve(
@@ -174,7 +157,8 @@ internal static class SnapshotAssertionImpl
         string? explicitName,
         bool? acceptModeOverride,
         string baseDirectory,
-        string? projectDirectory)
+        string? projectDirectory,
+        bool buildCopiesBaselines)
     {
         if (explicitPath is not null)
             return new ResolvedSnapshot(SnapshotFileResolver.ResolveByFile(explicitPath));
@@ -187,7 +171,7 @@ internal static class SnapshotAssertionImpl
             return new ResolvedSnapshot(paths);
 
         var projectBaseline = ResolveNamed(ProjectSnapshotsDirectory(knownProject), explicitName).ExpectedFilePath;
-        SnapshotPaths? outputCopy = acceptMode
+        SnapshotPaths? outputCopy = acceptMode && buildCopiesBaselines
             ? ResolveNamed(SnapshotFileResolver.GetDefaultSnapshotsDirectory(baseDirectory), explicitName)
             : null;
         return new ResolvedSnapshot(paths, projectBaseline, outputCopy);
@@ -225,6 +209,11 @@ internal static class SnapshotAssertionImpl
     /// <returns>The directory when the option is set to an existing directory, otherwise <see langword="null"/>.</returns>
     internal static string? GetProjectDirectory()
         => ExistingDirectoryOrNull(AppContext.GetData(ProjectDirectoryKey) as string);
+
+    /// <summary>Returns whether the package's build targets copy the baselines to the test output directory, from the runtime
+    /// host configuration option <see cref="CopiesBaselinesKey"/>.</summary>
+    /// <returns><see langword="false"/> when the project turned that off or does not import the targets.</returns>
+    internal static bool BuildCopiesBaselines() => AppContext.TryGetSwitch(CopiesBaselinesKey, out var copies) && copies;
 
     /// <summary>Returns <paramref name="path"/> when it names an existing directory, otherwise <see langword="null"/>.</summary>
     /// <param name="path">A candidate directory path, or <see langword="null"/>.</param>

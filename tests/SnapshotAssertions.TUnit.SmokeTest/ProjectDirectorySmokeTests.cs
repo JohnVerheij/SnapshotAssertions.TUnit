@@ -17,7 +17,8 @@ internal sealed class ProjectDirectorySmokeTests
     /// <see cref="AppContext.GetData(string)"/>.</summary>
     private const string ProjectDirectoryKey = "SnapshotAssertions.ProjectDirectory";
 
-    /// <summary>The build targets record the consuming project's directory, which holds the project file.</summary>
+    /// <summary>The build targets record the consuming project's directory, which holds the project file, and that they make the
+    /// build copy the baselines.</summary>
     [Test]
     public async Task BuildTargets_RecordTheProjectDirectory(CancellationToken cancellationToken)
     {
@@ -27,6 +28,7 @@ internal sealed class ProjectDirectorySmokeTests
         await Assert.That(projectDirectory).IsNotNull();
         await Assert.That(Directory.Exists(projectDirectory)).IsTrue();
         await Assert.That(File.Exists(Path.Combine(projectDirectory!, "SnapshotAssertions.TUnit.SmokeTest.csproj"))).IsTrue();
+        await Assert.That(AppContext.TryGetSwitch("SnapshotAssertions.CopiesBaselines", out var copies) && copies).IsTrue();
     }
 
     /// <summary>The build output is outside the recorded project directory, so the option is what lets accept

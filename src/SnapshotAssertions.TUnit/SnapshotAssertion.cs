@@ -127,7 +127,7 @@ public sealed class SnapshotAssertion : Assertion<string>
         // ResolvePaths intentionally lets InvalidOperationException (no test context) propagate
         // to the test runner rather than downgrading it to AssertionResult.Failed.
         var resolved = SnapshotAssertionImpl.Resolve(
-            _explicitPath, _explicitName, acceptModeOverride: null, AppContext.BaseDirectory, SnapshotAssertionImpl.GetProjectDirectory());
+            _explicitPath, _explicitName, acceptModeOverride: null, AppContext.BaseDirectory, SnapshotAssertionImpl.GetProjectDirectory(), SnapshotAssertionImpl.BuildCopiesBaselines());
         return SnapshotAssertionImpl.EvaluateAsync(
             content, _scrubbers, _options, resolved, SnapshotAssertionImpl.TestCancellationToken());
     }

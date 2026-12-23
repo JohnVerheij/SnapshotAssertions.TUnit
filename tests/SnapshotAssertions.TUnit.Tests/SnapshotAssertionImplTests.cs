@@ -220,7 +220,7 @@ internal sealed class SnapshotAssertionImplTests
         var root = CreateTempDirectory();
         try
         {
-            var resolved = SnapshotAssertionImpl.Resolve(null, null, false, root, root);
+            var resolved = SnapshotAssertionImpl.Resolve(null, null, false, root, root, true);
 
             var expectedFileName = Path.GetFileName(resolved.Paths.ExpectedFilePath);
             await Assert.That(resolved.ProjectBaselinePath)
@@ -247,7 +247,7 @@ internal sealed class SnapshotAssertionImplTests
             var project = Path.Combine(root, "proj");
             Directory.CreateDirectory(project);
 
-            var resolved = SnapshotAssertionImpl.Resolve(null, "named", false, output, project);
+            var resolved = SnapshotAssertionImpl.Resolve(null, "named", false, output, project, true);
 
             await Assert.That(resolved.ProjectBaselinePath)
                 .IsEqualTo(Path.GetFullPath(Path.Combine(project, "Snapshots", "named.expected.txt")));
@@ -271,7 +271,7 @@ internal sealed class SnapshotAssertionImplTests
         {
             var explicitPath = Path.Combine(root, "golden.expected.txt");
 
-            var resolved = SnapshotAssertionImpl.Resolve(explicitPath, null, false, root, root);
+            var resolved = SnapshotAssertionImpl.Resolve(explicitPath, null, false, root, root, true);
 
             await Assert.That(resolved.ProjectBaselinePath).IsNull();
             await Assert.That(resolved.Paths.ExpectedFilePath).IsEqualTo(Path.GetFullPath(explicitPath));
@@ -295,7 +295,7 @@ internal sealed class SnapshotAssertionImplTests
         {
             var project = projectDirectory is null ? null : Path.Combine(root, projectDirectory);
 
-            var resolved = SnapshotAssertionImpl.Resolve(null, "named", false, root, project);
+            var resolved = SnapshotAssertionImpl.Resolve(null, "named", false, root, project, true);
 
             await Assert.That(resolved.ProjectBaselinePath).IsNull();
         }
@@ -364,10 +364,10 @@ internal sealed class SnapshotAssertionImplTests
             var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
             var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
 
-            var resolved = SnapshotAssertionImpl.Resolve(null, name, true, output, project);
+            var resolved = SnapshotAssertionImpl.Resolve(null, name, true, output, project, true);
 
             await Assert.That(resolved.Paths.ExpectedFilePath).IsEqualTo(resolved.ProjectBaselinePath);
-            await Assert.That(resolved.OutputCopy).IsEqualTo(SnapshotAssertionImpl.Resolve(null, name, false, output, project).Paths);
+            await Assert.That(resolved.OutputCopy).IsEqualTo(SnapshotAssertionImpl.Resolve(null, name, false, output, project, true).Paths);
         }
         finally
         {
@@ -375,13 +375,14 @@ internal sealed class SnapshotAssertionImplTests
         }
     }
 
-    /// <summary>No output copy outside accept mode, for an explicit path, and when the build recorded no project folder: a
-    /// project file above the output directory does not say that a build copies the baseline.</summary>
+    /// <summary>No output copy outside accept mode, for an explicit path, when the build recorded no project folder, and when the
+    /// project turned off that the build copies the baselines: a clean build then has no baseline either.</summary>
     [Test]
-    [Arguments(false, false, true)]
-    [Arguments(true, true, true)]
-    [Arguments(true, false, false)]
-    public async Task Resolve_NothingToUpdate_HasNoOutputCopy(bool acceptMode, bool explicitPath, bool knownProject, CancellationToken ct)
+    [Arguments(false, false, true, true)]
+    [Arguments(true, true, true, true)]
+    [Arguments(true, false, false, true)]
+    [Arguments(true, false, true, false)]
+    public async Task Resolve_NothingToUpdate_HasNoOutputCopy(bool acceptMode, bool explicitPath, bool knownProject, bool buildCopies, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -392,7 +393,7 @@ internal sealed class SnapshotAssertionImplTests
             var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
 
             var resolved = SnapshotAssertionImpl.Resolve(
-                explicitPath ? Path.Combine(root, "golden.txt") : null, "named", acceptMode, output, knownProject ? root : null);
+                explicitPath ? Path.Combine(root, "golden.txt") : null, "named", acceptMode, output, knownProject ? root : null, buildCopies);
 
             await Assert.That(resolved.OutputCopy).IsNull();
         }

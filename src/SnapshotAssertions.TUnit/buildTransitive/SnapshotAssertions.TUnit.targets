@@ -15,6 +15,9 @@
   SnapshotAssertions.ProjectDirectory (in the consumer's runtimeconfig.json). Accept mode reads
   it to write baselines into the project's Snapshots/ folder even when the build output is
   outside the project (UseArtifactsOutput, dotnet test -o).
+
+  Without that opt-out, the file also records SnapshotAssertions.CopiesBaselines: accept mode then
+  writes the copy in the output directory too, so that the next run without a build passes.
 -->
 <Project>
 
@@ -24,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(SnapshotAssertionsAutoIncludeSnapshots)' != 'false'">
+    <RuntimeHostConfigurationOption Include="SnapshotAssertions.CopiesBaselines" Value="true" />
     <None Include="Snapshots\**\*.expected.txt"
           CopyToOutputDirectory="PreserveNewest"
           Visible="false" />
