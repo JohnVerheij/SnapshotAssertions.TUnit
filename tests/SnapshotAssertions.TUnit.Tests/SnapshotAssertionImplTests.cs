@@ -478,8 +478,8 @@ internal sealed class SnapshotAssertionImplTests
         }
     }
 
-    /// <summary>A build copies a read-only baseline as a read-only file, which Windows does not let anyone replace: the test
-    /// passes and the copy stays as it is.</summary>
+    /// <summary>Windows does not let anyone replace a read-only file: the test passes, the copy stays as it is, and no temporary
+    /// file is left, also when the baseline is read-only too.</summary>
     [Test]
     [RunOn(OS.Windows)]
     public async Task EvaluateAsync_ReadOnlyOutputCopy_PassesAndLeavesIt(CancellationToken ct)
@@ -488,6 +488,7 @@ internal sealed class SnapshotAssertionImplTests
         var copy = SnapshotFileResolver.ResolveByName(root, "copy");
         await File.WriteAllTextAsync(copy.ExpectedFilePath, "old\n", ct).ConfigureAwait(false);
         File.SetAttributes(copy.ExpectedFilePath, FileAttributes.ReadOnly);
+        File.SetAttributes(paths.ExpectedFilePath, FileAttributes.ReadOnly);
         try
         {
             var result = await SnapshotAssertionImpl.EvaluateAsync(
@@ -495,10 +496,12 @@ internal sealed class SnapshotAssertionImplTests
 
             await Assert.That(result.IsPassed).IsTrue();
             await Assert.That(await File.ReadAllTextAsync(copy.ExpectedFilePath, ct)).IsEqualTo("old\n");
+            await Assert.That(Directory.GetFiles(root)).Count().IsEqualTo(2);
         }
         finally
         {
             File.SetAttributes(copy.ExpectedFilePath, FileAttributes.Normal);
+            File.SetAttributes(paths.ExpectedFilePath, FileAttributes.Normal);
             Directory.Delete(root, recursive: true);
         }
     }

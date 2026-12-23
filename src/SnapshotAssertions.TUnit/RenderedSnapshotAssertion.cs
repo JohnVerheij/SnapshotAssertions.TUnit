@@ -118,8 +118,7 @@ public sealed class RenderedSnapshotAssertion<T> : Assertion<T>
         if (content is null)
             return Task.FromResult(AssertionResult.Failed("renderer returned null content"));
 
-        var resolved = SnapshotAssertionImpl.Resolve(
-            _explicitPath, _explicitName, acceptModeOverride: null, AppContext.BaseDirectory, SnapshotAssertionImpl.GetProjectDirectory(), SnapshotAssertionImpl.BuildCopiesBaselines());
+        var resolved = SnapshotAssertionImpl.ResolveInThisProcess(_explicitPath, _explicitName);
         return SnapshotAssertionImpl.EvaluateAsync(
             content, _scrubbers, _options, resolved, SnapshotAssertionImpl.TestCancellationToken());
     }

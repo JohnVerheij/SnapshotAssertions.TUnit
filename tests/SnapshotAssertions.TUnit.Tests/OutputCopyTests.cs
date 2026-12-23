@@ -48,6 +48,27 @@ internal sealed class OutputCopyTests
         await Assert.That(File.GetUnixFileMode(files.Copy.ExpectedFilePath)).IsEqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
+    /// <summary>The copy of a read-only baseline (some version control systems check files out like that) is writable, as the one
+    /// of a build: the next build could not replace a read-only one.</summary>
+    [Test]
+    public async Task Update_ReadOnlyBaseline_CopyIsWritable(CancellationToken cancellationToken)
+    {
+        using var files = new Files();
+        await File.WriteAllTextAsync(files.Baseline, "a\n", cancellationToken);
+        var baseline = new FileInfo(files.Baseline) { IsReadOnly = true };
+        try
+        {
+            await OutputCopy.UpdateAsync(files.Baseline, files.Copy, cancellationToken);
+
+            await Assert.That(await File.ReadAllTextAsync(files.Copy.ExpectedFilePath, cancellationToken)).IsEqualTo("a\n");
+            await Assert.That(new FileInfo(files.Copy.ExpectedFilePath).IsReadOnly).IsFalse();
+        }
+        finally
+        {
+            baseline.IsReadOnly = false;
+        }
+    }
+
     /// <summary>A copy of an earlier version is not read through the normalizer of this one, which can refuse it: the old text
     /// is no JSON here.</summary>
     [Test]

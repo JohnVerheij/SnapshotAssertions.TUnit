@@ -835,10 +835,17 @@ failure message's `Project baseline:` line gives that path); the next build pick
 
 Since v0.12.0 step 3 also writes the baseline's copy in the test binary's output directory, which a normal run reads, so
 the next `dotnet test --no-build` passes; before, that run failed until a build had copied the baseline. Each target
-framework has its own output directory, so only those whose tests ran in accept mode are updated. The copy is not written
-when the build does not make it either: when the package's build targets are not imported, or
-`SnapshotAssertionsAutoIncludeSnapshots` is `false`. One that cannot be written, such as a read-only file on Windows, is
-left as it is, and the test still passes. In these cases, build before the next run with `--no-build`.
+framework has its own output directory, so only those whose tests ran in accept mode are updated. The copy is written
+only when the package's build targets make the build copy the baselines. It is not written, and you build before the next
+run with `--no-build`, when:
+
+- the build targets are not imported;
+- `SnapshotAssertionsAutoIncludeSnapshots` is `false`, also when a `<None>` item of your own copies the baselines;
+- the recorded project folder does not exist.
+
+A copy that cannot be written, such as a read-only file on Windows, is left as it is, and the test still passes. When you
+delete a new baseline again before the first build with it, delete its copy in the output directory too: that build does
+not know the copy, and the test would keep passing on it.
 
 ## Inline snapshots
 

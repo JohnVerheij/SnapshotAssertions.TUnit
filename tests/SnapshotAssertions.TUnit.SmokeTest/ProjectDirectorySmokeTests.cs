@@ -4,10 +4,10 @@ namespace Smoke.Consumer;
 /// Pins what the packed build targets record for accept mode: the runtime host configuration option
 /// <c>SnapshotAssertions.ProjectDirectory</c>. The smoke project writes its build output outside its own
 /// folder (see its <c>OutputPath</c>), the layout where the old walk-up from the output directory could not find
-/// the project. Accept mode itself cannot run here: it needs <c>SNAPSHOT_ACCEPT</c> in the process environment
-/// (not settable without leaking into parallel tests) and is refused when <c>CI</c> is set, so this test
-/// asserts the option the accept path reads, in the managed run and in the Native AOT run alike, and the failure
-/// message line that names the baseline in the project's <c>Snapshots/</c> folder.
+/// the project. Accept mode needs <c>SNAPSHOT_ACCEPT</c> in the process environment (not settable without leaking into
+/// parallel tests), so <see cref="AcceptModeSmokeTests"/> runs it in processes of its own; the tests here assert the option
+/// the accept path reads, in the managed run and in the Native AOT run alike, and the failure message line that names the
+/// baseline in the project's <c>Snapshots/</c> folder.
 /// </summary>
 [Category("ConsumerSurface")]
 [Timeout(15_000)]

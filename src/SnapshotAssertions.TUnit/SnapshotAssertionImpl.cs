@@ -130,7 +130,19 @@ internal static class SnapshotAssertionImpl
     /// <exception cref="InvalidOperationException">No explicit name or path was supplied and
     /// no active TUnit test context is available.</exception>
     public static SnapshotPaths ResolvePaths(string? explicitPath, string? explicitName, bool? acceptModeOverride = null)
-        => Resolve(explicitPath, explicitName, acceptModeOverride, AppContext.BaseDirectory, GetProjectDirectory(), BuildCopiesBaselines()).Paths;
+        => ResolveInThisProcess(explicitPath, explicitName, acceptModeOverride).Paths;
+
+    /// <summary>Resolves the snapshot files with the output directory of this process and the options that the build recorded
+    /// for it.</summary>
+    /// <param name="explicitPath">An explicit baseline file path, or <see langword="null"/>.</param>
+    /// <param name="explicitName">An explicit snapshot name, or <see langword="null"/>.</param>
+    /// <param name="acceptModeOverride">Optional accept-mode override; <see langword="null"/> consults the
+    /// live environment.</param>
+    /// <returns>The files.</returns>
+    /// <exception cref="InvalidOperationException">No explicit name or path was supplied and
+    /// no active TUnit test context is available.</exception>
+    internal static ResolvedSnapshot ResolveInThisProcess(string? explicitPath, string? explicitName, bool? acceptModeOverride = null)
+        => Resolve(explicitPath, explicitName, acceptModeOverride, AppContext.BaseDirectory, GetProjectDirectory(), BuildCopiesBaselines());
 
     /// <summary>
     /// Resolves the snapshot paths and, for a default-named or <c>.WithName(...)</c> baseline whose project
