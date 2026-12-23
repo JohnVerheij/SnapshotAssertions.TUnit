@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -994,27 +993,38 @@ internal sealed class AtomicFileTests
         }
     }
 
-    /// <summary>A file's access list and mode are taken from one moment, also when they change between the reads: a newer mode
-    /// never comes with an older list, whose entries it could open. A file that is deleted meanwhile has no access.</summary>
-    /// <param name="lists">What each read of the list gives: a list, <c>-</c> for none, or <c>?</c> when it cannot be
-    /// read.</param>
+    /// <summary>A file's access list and mode are taken from one moment on Linux, also when they change between the reads. The
+    /// mode of a file with a list comes from the list, so that a mode of another moment cannot open one of its entries, and is
+    /// not read. A file without a list does not get the mode of one that came and went. A file that is deleted meanwhile has
+    /// no access.</summary>
+    /// <param name="lists">What each read of the list gives: a list as the permissions of its owner, mask and other users,
+    /// <c>-</c> for none, <c>x</c> for bytes that are no list, or <c>?</c> when it cannot be read.</param>
     /// <param name="modes">What each read of the mode gives, in octal, or <c>gone</c>.</param>
     /// <param name="expected">The list and the mode, or <c>gone</c>.</param>
     /// <param name="ct">The test's token.</param>
     [Test]
-    [Arguments("A A", "640", "A 640")]
-    [Arguments("- -", "644", "- 644")]
-    [Arguments("? ?", "644", "? 644")]
-    [Arguments("A - -", "644 644", "- 644")]
-    [Arguments("- A A", "600 640", "A 640")]
-    [Arguments("A B - -", "640 660 644", "- 644")]
-    [Arguments("A", "gone", "gone")]
-    [Arguments("A ?", "640 gone", "gone")]
-    public async Task ListAndMode_OfOneMoment(string lists, string modes, string expected, CancellationToken ct)
+    [Arguments("640", "", "640 640")]
+    [Arguments("751", "", "751 751")]
+    [Arguments("- 640", "660", "640 640")]
+    [Arguments("? 640", "660", "640 640")]
+    [Arguments("- -", "644 644", "- 644")]
+    [Arguments("- - -", "664 644 644", "- 644")]
+    [Arguments("? ?", "644 644", "? 644")]
+    [Arguments("? - -", "644 644 644", "- 644")]
+    [Arguments("x x", "644 644", "? 644")]
+    [Arguments("-", "gone", "gone")]
+    [Arguments("- ?", "644 gone", "gone")]
+    public async Task ListAndMode_OfOneMoment_Linux(string lists, string modes, string expected, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip.Test("Access lists of Linux.");
+            return;
+        }
+
         var listReads = new Queue<string>(lists.Split(' '));
-        var modeReads = new Queue<string>(modes.Split(' '));
+        var modeReads = new Queue<string>(modes.Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
         var access = AtomicFile.ListAndMode(ReadList, ReadMode);
 
@@ -1027,17 +1037,61 @@ internal sealed class AtomicFileTests
             {
                 "?" => (false, null),
                 "-" => (true, null),
-                var list => (true, Encoding.ASCII.GetBytes(list)),
+                "x" => (true, "no list"u8.ToArray()),
+                var list => (true, LinuxListOf(user: 54321, group: 7, owner: Digit(list, 0), mask: Digit(list, 1), others: Digit(list, 2))),
             };
+
+        static ushort Digit(string permissions, int index) => (ushort)(permissions[index] - '0');
 
         UnixFileMode? ReadMode() => modeReads.Dequeue() is var mode and not "gone" ? Octal(mode) : null;
 
         static string ListText(AtomicFile.UnixAccess access) => access switch
         {
             { ListRead: false } => "?",
-            { List: { } list } => Encoding.ASCII.GetString(list),
+            { List: { } list } => $"{list[6]}{list[30]}{list[38]}",
             _ => "-",
         };
+    }
+
+    /// <summary>On Linux the mode that is read from a file's access list is the one the system gives.</summary>
+    /// <param name="mode">The mode to set on the file with the list, in octal, or <see langword="null"/> for none.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(null)]
+    [Arguments("600")]
+    [Arguments("421")]
+    [Arguments("777")]
+    public async Task ModeOnLinux_IsTheModeOfTheFile(string? mode, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip.Test("Access lists of Linux.");
+            return;
+        }
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            if (!SetLinuxList(path, "system.posix_acl_access", user: 54321, others: 1))
+            {
+                Skip.Test("A file system without access lists.");
+                return;
+            }
+
+            if (mode is not null)
+                File.SetUnixFileMode(path, Octal(mode));
+
+            var ofTheList = UnixAccessLists.ModeOnLinux(LinuxList(path)!);
+
+            await Assert.That(ofTheList).IsEqualTo(File.GetUnixFileMode(path));
+            await Assert.That(OctalText(ofTheList!.Value)).IsEqualTo(mode ?? "641");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>On Linux the access list lets no one in from the moment it is set: only the mode that the temporary file gets
@@ -1477,20 +1531,7 @@ internal sealed class AtomicFileTests
     /// <returns><see langword="false"/> on a file system without access lists.</returns>
     private static bool SetLinuxList(string path, string attribute, uint user, ushort group = 4, ushort others = 0)
     {
-        const uint Undefined = 0xFFFFFFFF;
-        var entries = new (ushort Tag, ushort Permissions, uint Id)[]
-        {
-            (0x01, 6, Undefined), (0x02, 4, user), (0x04, group, Undefined), (0x10, 4, Undefined), (0x20, others, Undefined),
-        };
-        var list = new byte[4 + (entries.Length * 8)];
-        BitConverter.TryWriteBytes(list.AsSpan(0), 2u);
-        for (var i = 0; i < entries.Length; i++)
-        {
-            BitConverter.TryWriteBytes(list.AsSpan(4 + (i * 8)), entries[i].Tag);
-            BitConverter.TryWriteBytes(list.AsSpan(6 + (i * 8)), entries[i].Permissions);
-            BitConverter.TryWriteBytes(list.AsSpan(8 + (i * 8)), entries[i].Id);
-        }
-
+        var list = LinuxListOf(user, group, owner: 6, mask: 4, others);
         var nativePath = Marshal.StringToCoTaskMemUTF8(path);
         var name = Marshal.StringToCoTaskMemUTF8(attribute);
         try
@@ -1505,6 +1546,32 @@ internal sealed class AtomicFileTests
             Marshal.FreeCoTaskMem(name);
             Marshal.FreeCoTaskMem(nativePath);
         }
+    }
+
+    /// <summary>Returns the bytes of an access list of Linux with a named user's read entry.</summary>
+    /// <param name="user">The named user's ID.</param>
+    /// <param name="group">The group's permissions.</param>
+    /// <param name="owner">The owner's permissions.</param>
+    /// <param name="mask">The mask: the most that the list gives to the named user and the group.</param>
+    /// <param name="others">The permissions of other users.</param>
+    /// <returns>The list.</returns>
+    private static byte[] LinuxListOf(uint user, ushort group, ushort owner, ushort mask, ushort others)
+    {
+        const uint Undefined = 0xFFFFFFFF;
+        var entries = new (ushort Tag, ushort Permissions, uint Id)[]
+        {
+            (0x01, owner, Undefined), (0x02, 4, user), (0x04, group, Undefined), (0x10, mask, Undefined), (0x20, others, Undefined),
+        };
+        var list = new byte[4 + (entries.Length * 8)];
+        BitConverter.TryWriteBytes(list.AsSpan(0), 2u);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            BitConverter.TryWriteBytes(list.AsSpan(4 + (i * 8)), entries[i].Tag);
+            BitConverter.TryWriteBytes(list.AsSpan(6 + (i * 8)), entries[i].Permissions);
+            BitConverter.TryWriteBytes(list.AsSpan(8 + (i * 8)), entries[i].Id);
+        }
+
+        return list;
     }
 
     /// <summary>Sets an extended attribute of a file (Linux <c>setxattr</c>).</summary>

@@ -308,26 +308,35 @@ internal static class AtomicFile
     private static UnixAccess? AccessOnLinux(string path)
         => ListAndMode(() => (UnixAccessLists.TryReadOnLinux(path, out var list), list), () => ModeOf(path));
 
-    /// <summary>Returns a file's access list and mode as they were at one moment, or <see langword="null"/> when the file
-    /// does not exist. The system gives them in two reads, and a mode goes with its list: a newer mode would open an entry of
-    /// an older list that the file no longer has. So the list is read before and after the mode, until both are the
-    /// same.</summary>
+    /// <summary>
+    /// Returns a file's access list and mode as they were at one moment, or <see langword="null"/> when the file does not
+    /// exist. The system gives them in two reads, and a mode from another moment would open an entry that the list keeps
+    /// closed. So the mode of a file with a list comes from the list itself, which has it
+    /// (<see cref="UnixAccessLists.ModeOnLinux"/>). Without a list, the mode could be that of a list that came and went
+    /// meanwhile, which gives the group more than it has: both are read until two rounds in a row are the same.
+    /// </summary>
     /// <param name="readList">Reads the list: whether that succeeded, and the list or <see langword="null"/> for none.</param>
     /// <param name="readMode">Reads the mode, or <see langword="null"/> when the file does not exist.</param>
-    /// <returns>The access.</returns>
+    /// <returns>The access. Bytes that are no list count as a list that cannot be read.</returns>
+    [SupportedOSPlatform("linux")]
     internal static UnixAccess? ListAndMode(Func<(bool Read, byte[]? List)> readList, Func<UnixFileMode?> readMode)
     {
-        var before = readList();
-        while (readMode() is { } mode)
+        UnixAccess? before = null;
+        while (true)
         {
-            var after = readList();
-            if (after.Read == before.Read && after.List.AsSpan().SequenceEqual(before.List))
-                return new UnixAccess(mode, after.Read, after.List);
+            var (read, list) = readList();
+            if (list is not null && UnixAccessLists.ModeOnLinux(list) is { } listed)
+                return new UnixAccess(listed, ListRead: true, list);
 
-            before = after;
+            if (readMode() is not { } mode)
+                return null;
+
+            var now = new UnixAccess(mode, ListRead: read && list is null, List: null);
+            if (now == before)
+                return now;
+
+            before = now;
         }
-
-        return null;
     }
 
     /// <summary>Returns a file's permissions, or <see langword="null"/> when it does not exist.</summary>

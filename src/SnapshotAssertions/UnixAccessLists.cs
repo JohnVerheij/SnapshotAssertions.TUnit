@@ -31,6 +31,9 @@ internal static class UnixAccessLists
     /// <summary>The bytes of an entry on Linux: a tag and permissions of two bytes each, and a user's or group's number.</summary>
     private const int LinuxEntrySize = 8;
 
+    /// <summary><c>ACL_USER_OBJ</c>: the entry of the owner.</summary>
+    private const ushort LinuxOwner = 0x01;
+
     /// <summary><c>ACL_MASK</c>: the entry with the most that the list gives to anyone but the owner and other users.</summary>
     private const ushort LinuxMask = 0x10;
 
@@ -107,8 +110,8 @@ internal static class UnixAccessLists
     }
 
     /// <summary>Returns an access list of Linux as it is on a file whose mode gives nothing to the group and other users: its
-    /// mask and its entry of other users give nothing, so that it lets no one but the owner in. Setting the mode of the file
-    /// the list was read from sets both again, and makes it that list exactly.</summary>
+    /// mask and its entry of other users give nothing, so that it lets no one but the owner in. Setting the mode of the list
+    /// (<see cref="ModeOnLinux"/>) sets both again, and makes it that list exactly.</summary>
     /// <param name="list">The attribute's bytes, whose numbers are little-endian on every processor.</param>
     /// <returns>The closed list, in bytes of its own; bytes that are no list stay as they are.</returns>
     [SupportedOSPlatform("linux")]
@@ -122,6 +125,40 @@ internal static class UnixAccessLists
         }
 
         return closed;
+    }
+
+    /// <summary>Returns the mode of a file with an access list on Linux, from the list itself, which the system keeps equal to
+    /// it: the permissions of the owner, of the mask (in the place of the group) and of other users.</summary>
+    /// <param name="list">The attribute's bytes, whose numbers are little-endian on every processor.</param>
+    /// <returns>The mode, or <see langword="null"/> for bytes without these three entries, which are no list with a
+    /// mode.</returns>
+    [SupportedOSPlatform("linux")]
+    internal static UnixFileMode? ModeOnLinux(byte[] list)
+        => PermissionsOnLinux(list, LinuxOwner, UnixFileMode.UserRead, UnixFileMode.UserWrite, UnixFileMode.UserExecute)
+            | PermissionsOnLinux(list, LinuxMask, UnixFileMode.GroupRead, UnixFileMode.GroupWrite, UnixFileMode.GroupExecute)
+            | PermissionsOnLinux(list, LinuxOthers, UnixFileMode.OtherRead, UnixFileMode.OtherWrite, UnixFileMode.OtherExecute);
+
+    /// <summary>Returns the permissions that an entry of an access list on Linux gives, as those of a mode.</summary>
+    /// <param name="list">The attribute's bytes.</param>
+    /// <param name="tag">The entry's tag, one that a list has once at most.</param>
+    /// <param name="read">The mode's permission for the entry's <c>4</c>.</param>
+    /// <param name="write">The mode's permission for its <c>2</c>.</param>
+    /// <param name="execute">The mode's permission for its <c>1</c>.</param>
+    /// <returns>The permissions, or <see langword="null"/> when the list has no such entry.</returns>
+    private static UnixFileMode? PermissionsOnLinux(byte[] list, ushort tag, UnixFileMode read, UnixFileMode write, UnixFileMode execute)
+    {
+        for (var entry = LinuxHeaderSize; entry + LinuxEntrySize <= list.Length; entry += LinuxEntrySize)
+        {
+            if (BinaryPrimitives.ReadUInt16LittleEndian(list.AsSpan(entry)) != tag)
+                continue;
+
+            var given = BinaryPrimitives.ReadUInt16LittleEndian(list.AsSpan(entry + sizeof(ushort)));
+            return ((given & 4) is 0 ? UnixFileMode.None : read)
+                | ((given & 2) is 0 ? UnixFileMode.None : write)
+                | ((given & 1) is 0 ? UnixFileMode.None : execute);
+        }
+
+        return null;
     }
 
     /// <summary>Copies the extended access list of a file onto an open file on macOS: an empty list when it has none, which
