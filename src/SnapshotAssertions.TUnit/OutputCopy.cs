@@ -17,14 +17,14 @@ namespace SnapshotAssertions.TUnit;
 /// <param name="move">Moves the temporary file over the copy, or a stand-in in tests.</param>
 internal sealed class OutputCopy(string baselinePath, SnapshotPaths copy, Action<string, string> move)
 {
-    /// <summary>How often a copy is tried: for about one to two seconds, as other file access in accept mode.</summary>
-    private const int MaxAttempts = 50;
+    /// <summary>How often reading or writing may fail: for about one to two seconds, as other file access in accept mode.</summary>
+    internal const int MaxFailures = 50;
 
     private const int RetryDelayMilliseconds = 20;
 
     /// <summary>
-    /// Brings the copy up to date. One that cannot be written, such as a read-only file on Windows, is left as it is: the
-    /// baseline itself is accepted.
+    /// Brings the copy up to date. One that cannot be read or written, such as a read-only file on Windows, is left as it is:
+    /// the baseline itself is accepted.
     /// </summary>
     /// <param name="baselinePath">The accepted baseline in the project.</param>
     /// <param name="copy">The files in the test output directory.</param>
@@ -36,13 +36,15 @@ internal sealed class OutputCopy(string baselinePath, SnapshotPaths copy, Action
     /// <summary>
     /// Copies the baseline until the copy is the same. The check after each copy is what makes evaluations that accept one
     /// name at the same time end with the project's text, also in two processes: whoever replaces the copy last sees whether
-    /// the baseline is a later one.
+    /// the baseline is a later one. So only failures are counted, and no copy is the last one without that check; one more is
+    /// needed only when yet another evaluation accepted a text meanwhile.
     /// </summary>
     /// <param name="cancellationToken">A token to cancel the update.</param>
     /// <returns>A task that completes when the copy is up to date or was left as it is.</returns>
     internal async Task UpdateAsync(CancellationToken cancellationToken)
     {
-        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        var failures = 0;
+        while (failures < MaxFailures)
         {
             try
             {
@@ -57,6 +59,7 @@ internal sealed class OutputCopy(string baselinePath, SnapshotPaths copy, Action
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 // Another evaluation has one of the files open, or the copy cannot be written at all.
+                failures++;
                 await Task.Delay(TimeSpan.FromMilliseconds(RetryDelayMilliseconds), TimeProvider.System, cancellationToken).ConfigureAwait(false);
             }
         }

@@ -114,6 +114,33 @@ internal sealed class OutputCopyTests
         await Assert.That(moves).IsEqualTo(2);
     }
 
+    /// <summary>The same after as many failed attempts as there may be: also the copy of the last attempt is checked.</summary>
+    [Test]
+    public async Task Update_LaterBaselineAtTheLastAttempt_CopiesThatOne(CancellationToken cancellationToken)
+    {
+        using var files = new Files();
+        await File.WriteAllTextAsync(files.Baseline, "earlier\n", cancellationToken);
+        var moves = 0;
+        var update = new OutputCopy(files.Baseline, files.Copy, (source, target) =>
+        {
+            moves++;
+            if (moves < OutputCopy.MaxFailures)
+                throw new IOException("in use");
+            if (moves == OutputCopy.MaxFailures)
+            {
+                File.WriteAllText(files.Baseline, "later\n");
+                File.WriteAllText(target, "later\n");
+            }
+
+            File.Move(source, target, overwrite: true);
+        });
+
+        await update.UpdateAsync(cancellationToken);
+
+        await Assert.That(await File.ReadAllTextAsync(files.Copy.ExpectedFilePath, cancellationToken)).IsEqualTo("later\n");
+        await Assert.That(moves).IsEqualTo(OutputCopy.MaxFailures + 1);
+    }
+
     /// <summary>Evaluations that accept different texts under one name at the same time leave the copy with the text of the
     /// project, and no temporary files.</summary>
     [Test]

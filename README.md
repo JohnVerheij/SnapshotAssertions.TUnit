@@ -843,9 +843,10 @@ run with `--no-build`, when:
 - `SnapshotAssertionsAutoIncludeSnapshots` is `false`, also when a `<None>` item of your own copies the baselines;
 - the recorded project folder does not exist.
 
-A copy that cannot be written, such as a read-only file on Windows, is left as it is, and the test still passes. When you
-delete a new baseline again before the first build with it, delete its copy in the output directory too: that build does
-not know the copy, and the test would keep passing on it.
+A copy that cannot be replaced, such as a read-only file on Windows or one that another program has open, is left as it
+is, and the test still passes: solve that, and build before the next run with `--no-build`. When you delete a new
+baseline again before the first build with it, delete its copy in the output directory too: that build does not know the
+copy, and the test would keep passing on it.
 
 ## Inline snapshots
 
