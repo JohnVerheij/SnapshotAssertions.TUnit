@@ -21,7 +21,7 @@ body:
     id: tunit-version
     attributes:
       label: TUnit version
-      placeholder: "1.95.9"
+      placeholder: "1.95.10"
     validations:
       required: true
 
