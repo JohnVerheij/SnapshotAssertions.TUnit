@@ -95,7 +95,7 @@ A short expected text can stay in the test itself: `MatchesInlineSnapshot("...")
 dotnet add package SnapshotAssertions.TUnit
 ```
 
-**Requirements:** TUnit 1.95.9 or later, .NET 10 or .NET 11. `SnapshotAssertions` (the framework-agnostic core) comes transitively. The package is AOT-compatible, trimmable, and uses no runtime reflection in the assertion path.
+**Requirements:** TUnit 1.95.10 or later, .NET 10 or .NET 11. `SnapshotAssertions` (the framework-agnostic core) comes transitively. The package is AOT-compatible, trimmable, and uses no runtime reflection in the assertion path.
 
 ## Package layout
 
