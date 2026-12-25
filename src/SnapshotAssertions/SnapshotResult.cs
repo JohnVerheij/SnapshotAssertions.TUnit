@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 
 namespace SnapshotAssertions;
@@ -11,8 +12,8 @@ namespace SnapshotAssertions;
 /// </summary>
 public sealed record SnapshotResult
 {
-    /// <summary>The scrubber suggestions of a mismatch, as they are shown below the diff; otherwise empty. A text rather than
-    /// the list, as the fields of a record take part in its equality.</summary>
+    /// <summary>The scrubber suggestions of a mismatch, as they are shown below the diff; otherwise empty. They do not count
+    /// for equality, as no property shows them.</summary>
     private readonly string _suggestions;
 
     private SnapshotResult(
@@ -50,6 +51,20 @@ public sealed record SnapshotResult
     /// <see cref="SnapshotMatchOutcome.Matched"/> and <see cref="SnapshotMatchOutcome.Accepted"/>
     /// pass; the others fail.</summary>
     public bool IsPass => Outcome is SnapshotMatchOutcome.Matched or SnapshotMatchOutcome.Accepted;
+
+    /// <summary>Returns whether another result has the same outcome, paths and diff.</summary>
+    /// <param name="other">The other result.</param>
+    /// <returns><see langword="true"/> when all of them are equal.</returns>
+    public bool Equals([NotNullWhen(true)] SnapshotResult? other)
+        => other is not null
+            && Outcome == other.Outcome
+            && string.Equals(ExpectedFilePath, other.ExpectedFilePath, StringComparison.Ordinal)
+            && string.Equals(ActualFilePath, other.ActualFilePath, StringComparison.Ordinal)
+            && string.Equals(Diff, other.Diff, StringComparison.Ordinal);
+
+    /// <summary>Returns a hash code of the outcome, the paths and the diff.</summary>
+    /// <returns>The hash code.</returns>
+    public override int GetHashCode() => HashCode.Combine(Outcome, ExpectedFilePath, ActualFilePath, Diff);
 
     /// <summary>Constructs a <see cref="SnapshotMatchOutcome.Matched"/> result.</summary>
     /// <param name="expectedFilePath">Absolute path to the matching expected file.</param>

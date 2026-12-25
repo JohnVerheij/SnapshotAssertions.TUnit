@@ -104,7 +104,7 @@ internal sealed class DiffSuggestionAnalyzerTests
         await Assert.That(suggestion.Count).IsEqualTo(count);
     }
 
-    /// <summary>The values of a line that moved did not change.</summary>
+    /// <summary>The values of a line that moved did not change, as long as they keep their order.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Compare_MovedLine_NotSurfaced(CancellationToken ct)
@@ -112,6 +112,25 @@ internal sealed class DiffSuggestionAnalyzerTests
         ct.ThrowIfCancellationRequested();
 
         await Assert.That(DiffSuggestionAnalyzer.Compare("a: 5 ms\nb\nc\n", "c\nb\na: 5 ms\n")).IsEmpty();
+    }
+
+    /// <summary>A pattern without a new value in the actual text gets no suggestion: the scrubber for it has nothing to
+    /// change, as when the comparison already has it.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <param name="suggestions">How many suggestions there are.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("took 5 ms\n", "took <elapsed-ms>\n", 0)]
+    [Arguments("took <elapsed-ms>\n", "took 5 ms\n", 1)]
+    [Arguments("started\nremoved 7 ms\n", "started\n", 0)]
+    [Arguments("started\n", "started\nadded 7 ms\n", 1)]
+    [Arguments("load: 5 ms\nremoved 7 ms\n", "load: 5 ms\nadded 5 ms, 5 ms\n", 0)]
+    public async Task Compare_NeedsANewValueInTheActualText(string expected, string actual, int suggestions, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        await Assert.That(DiffSuggestionAnalyzer.Compare(expected, actual)).Count().IsEqualTo(suggestions);
     }
 
     /// <summary>A diff has the line breaks of the renderer: another one, such as a form feed, is part of a line.</summary>

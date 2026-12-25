@@ -73,6 +73,41 @@ internal sealed class LineDiffRendererTests
         await Assert.That(diff).Contains("mixed line endings");
     }
 
+    /// <summary>Line endings that differ besides the lines are named below the diff, also when that one is cut
+    /// short.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <param name="endings">What the hint says.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments("a\r\nb\r\n", "a\nc\n", "expected: CRLF, actual: LF")]
+    [Arguments("a\nb\n", "a\rc\r", "expected: LF, actual: CR")]
+    [Arguments("a\nb\r\n", "a\nc\n", "expected: mixed line endings, actual: LF")]
+    [Arguments("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n", "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj\r\nk\r\n", "expected: LF, actual: CRLF")]
+    public async Task LineEndingsBesidesLines_EmitHint(string expected, string actual, string endings, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var diff = LineDiffRenderer.Render(expected, actual);
+
+        await Assert.That(diff).Contains($"(the line endings differ too, which the line view does not show. {endings}. A snapshot compares them only under LineEndingMode = Ordinal: ");
+    }
+
+    /// <summary>No hint about line endings when they are the same, or when one side has none.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments("a\r\nb\r\n", "a\r\nc\r\n")]
+    [Arguments("a\nb", "a")]
+    [Arguments("a", "a\nb")]
+    [Arguments("a", "b")]
+    public async Task SameLineEndings_EmitNoHint(string expected, string actual, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await Assert.That(LineDiffRenderer.Render(expected, actual)).DoesNotContain("line endings");
+    }
+
     /// <summary>One changed line of a long text shows the three lines before and after it, and the numbers of the
     /// others.</summary>
     [Test]

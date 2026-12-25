@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -52,9 +53,9 @@ public static class LineDiffRenderer
             actualLines = actualLines[..^1];
         }
 
-        var state = WriteLines(writer, expectedLines, actualLines, firstLine: 1);
-        if (!state.Truncated && state.TotalDiffering is 0 && !string.Equals(expected, actual, StringComparison.Ordinal))
-            EmitLineEndingHint(writer, expected, actual);
+        var linesDiffer = WriteLines(writer, expectedLines, actualLines, firstLine: 1);
+        if (!string.Equals(expected, actual, StringComparison.Ordinal))
+            EmitLineEndingHint(writer, expected, actual, linesDiffer);
 
         return writer.ToString();
     }
@@ -78,8 +79,8 @@ public static class LineDiffRenderer
     /// <param name="expectedLines">The expected lines.</param>
     /// <param name="actualLines">The actual lines.</param>
     /// <param name="firstLine">The number of the first line.</param>
-    /// <returns>The final state, for the caller's own hints.</returns>
-    private static DiffState WriteLines(StringWriter writer, string[] expectedLines, string[] actualLines, int firstLine)
+    /// <returns>Whether a line differs.</returns>
+    private static bool WriteLines(StringWriter writer, string[] expectedLines, string[] actualLines, int firstLine)
     {
         var state = new DiffState();
         var matchingFrom = 0;
@@ -99,7 +100,7 @@ public static class LineDiffRenderer
             EmitTruncationFooter(writer, state.TotalDiffering);
         else
             WriteMatchingLines(writer, expectedLines, matchingFrom, max, differenceFollows: false, firstLine);
-        return state;
+        return state.TotalDiffering > 0;
     }
 
     /// <summary>Returns whether both sides have a line and the two are equal.</summary>
@@ -191,33 +192,44 @@ public static class LineDiffRenderer
         writer.WriteLine(content);
     }
 
-    // Emitted when the strings are unequal but the line-by-line view found no differing lines: the
-    // only difference is in the line endings themselves, which SplitLines consumes (so the diff above
-    // has no line with a - or a +). Names each side's detected ending so the cause is obvious rather
-    // than a "did not match" with a diff that shows nothing.
+    /// <summary>Writes what the diff cannot show, as its lines have no line endings: that those are the only difference, or
+    /// that they differ besides the lines. It names the endings of each side.</summary>
+    /// <param name="writer">The destination.</param>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text, which is another one.</param>
+    /// <param name="linesDiffer">Whether a line differs. When none does, the line endings do.</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "TextWriter writes are dispatched against an in-memory StringWriter; no IO occurs and making the helper async would propagate Task-returning signatures with no benefit.")]
-    private static void EmitLineEndingHint(TextWriter writer, string expected, string actual)
+    private static void EmitLineEndingHint(TextWriter writer, string expected, string actual, bool linesDiffer)
     {
-        writer.Write("(no per-line differences: the content differs only in line endings, which the line view does not show. expected: ");
-        writer.Write(DescribeLineEndings(expected));
+        var expectedEndings = DescribeLineEndings(expected);
+        var actualEndings = DescribeLineEndings(actual);
+        if (linesDiffer && (expectedEndings.Length is 0 || actualEndings.Length is 0 || string.Equals(expectedEndings, actualEndings, StringComparison.Ordinal)))
+            return;
+
+        writer.Write(linesDiffer
+            ? "(the line endings differ too, which the line view does not show. expected: "
+            : "(no per-line differences: the content differs only in line endings, which the line view does not show. expected: ");
+        writer.Write(expectedEndings);
         writer.Write(", actual: ");
-        writer.Write(DescribeLineEndings(actual));
+        writer.Write(actualEndings);
         writer.WriteLine(". A snapshot compares them only under LineEndingMode = Ordinal: leave LineEndingMode at its default (NormalizeToLF) to ignore them, or enforce one ending with a .gitattributes 'eol=lf' rule.)");
     }
 
+    /// <summary>Names the line endings of a text.</summary>
+    /// <param name="content">The text.</param>
+    /// <returns>The name, or an empty text for one line without an ending.</returns>
     private static string DescribeLineEndings(string content)
     {
-        var crlf = content.Contains("\r\n", StringComparison.Ordinal);
         var (lf, cr) = FindBareLineEndings(content);
+        var kinds = new List<string>(3);
+        if (content.Contains("\r\n", StringComparison.Ordinal))
+            kinds.Add("CRLF");
+        if (lf)
+            kinds.Add("LF");
+        if (cr)
+            kinds.Add("CR");
 
-        // Only called from the hint path, which fires only when the two strings differ by their line
-        // endings alone, so at least one ending kind is always present (no zero-ending case to handle).
-        var kinds = (crlf ? 1 : 0) + (lf ? 1 : 0) + (cr ? 1 : 0);
-        if (kinds > 1)
-            return "mixed line endings";
-        if (crlf)
-            return "CRLF";
-        return lf ? "LF" : "CR";
+        return kinds.Count > 1 ? "mixed line endings" : string.Concat(kinds);
     }
 
     // A bare LF is one not preceded by CR; a bare CR is one not followed by LF. CRLF pairs count as

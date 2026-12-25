@@ -166,6 +166,8 @@ namespace SnapshotAssertions
         public bool IsPass { get; }
         public SnapshotAssertions.SnapshotMatchOutcome Outcome { get; }
         public string Describe() { }
+        public bool Equals([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] SnapshotAssertions.SnapshotResult? other) { }
+        public override int GetHashCode() { }
         public void WriteDescription(System.IO.TextWriter writer) { }
         public static SnapshotAssertions.SnapshotResult Accepted(string expectedFilePath) { }
         public static SnapshotAssertions.SnapshotResult Matched(string expectedFilePath) { }

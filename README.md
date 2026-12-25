@@ -402,8 +402,9 @@ public async Task Wire_frame_keeps_its_crlf_line_endings()
 ```
 
 Under `Ordinal` a mismatch in line endings alone shows no line with a `-` or a `+` and ends with a hint that names each
-side's endings (`expected: LF, actual: CRLF`). `NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode`
-property; the enum's own default value, `default(SnapshotLineEndingMode)`, is still `Ordinal`.
+side's endings (`expected: LF, actual: CRLF`). The hint is there too when lines differ besides the line endings.
+`NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode` property; the enum's own default value,
+`default(SnapshotLineEndingMode)`, is still `Ordinal`.
 
 `IgnoreLineEndings`, which was marked obsolete, has been removed: replace it with `NormalizeToLF`, which keeps every line break in the comparison. A baseline that an earlier version accepted as one line has to be accepted again. A value outside the enum is rejected with an `ArgumentOutOfRangeException` when content is compared or written.
 
@@ -1346,7 +1347,7 @@ The composed bundle shares a single `SnapshotScrubberState`, so recurring values
 
 **Smart-diff suggestions in failure messages (v0.4.0):**
 
-When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count: a GUID that is on a changed line but did not change itself brings no suggestion *(v0.12.0+)*:
+When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count: a GUID that is on a changed line but did not change itself brings no suggestion, as long as the GUIDs are in the same order on both sides. Neither does a value that only the expected text still has, as a scrubber changes the actual text *(v0.12.0+)*:
 
 ```text
 Snapshot did not match the baseline.
