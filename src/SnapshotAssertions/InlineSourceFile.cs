@@ -13,8 +13,13 @@ namespace SnapshotAssertions;
 /// </summary>
 internal static class InlineSourceFile
 {
+    /// <summary>The largest file that is read, 16 MiB. A source file is far smaller, and the test must report its failure
+    /// whatever is at the path now.</summary>
+    internal const int MaxLength = 16 * 1024 * 1024;
+
     /// <summary>Compares the file with the checksum the compiler recorded for it. A file that is not on this machine, cannot
-    /// be read, or has no SHA-256 in the PDBs counts as unchanged: the answer only adds to a message.</summary>
+    /// be read, is larger than <see cref="MaxLength"/>, or has no SHA-256 in the PDBs counts as unchanged: the answer only adds
+    /// to a message.</summary>
     /// <param name="recordedPath">The path as <c>[CallerFilePath]</c> recorded it.</param>
     /// <param name="baseDirectory">The folder to search up from for a mapped source path.</param>
     /// <param name="cancellationToken">A token to cancel the reads.</param>
@@ -30,8 +35,8 @@ internal static class InlineSourceFile
 
         try
         {
-            var bytes = await BaselineReader.ReadAllBytesOnceAsync(fullPath, cancellationToken).ConfigureAwait(false);
-            return !IsCompiled(bytes, compiled.Value);
+            var bytes = await BaselineReader.ReadAtMostAsync(fullPath, MaxLength, cancellationToken).ConfigureAwait(false);
+            return bytes is not null && !IsCompiled(bytes, compiled.Value);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -46,9 +51,12 @@ internal static class InlineSourceFile
     /// <returns>Whether they have.</returns>
     private static bool IsCompiled(byte[] bytes, string checksum)
     {
-        // Latin-1 maps every byte to one character and back, whatever the encoding of the file.
-        var lf = Encoding.Latin1.GetString(bytes).Replace("\r\n", "\n", StringComparison.Ordinal);
-        return Has(bytes) || Has(Encoding.Latin1.GetBytes(lf)) || Has(Encoding.Latin1.GetBytes(lf.Replace("\n", "\r\n", StringComparison.Ordinal)));
+        // A file in UTF-16 or UTF-32 is read as that, its byte order mark included. In any other one a line ending is one or
+        // two bytes of its own, and Latin-1 maps every byte to one character and back.
+        var declared = BaselineReader.Detect(bytes).Encoding;
+        var encoding = declared is UTF8Encoding ? Encoding.Latin1 : declared;
+        var lf = encoding.GetString(bytes).Replace("\r\n", "\n", StringComparison.Ordinal);
+        return Has(bytes) || Has(encoding.GetBytes(lf)) || Has(encoding.GetBytes(lf.Replace("\n", "\r\n", StringComparison.Ordinal)));
 
         bool Has(byte[] text) => string.Equals(CompiledSourceChecksums.Of(text), checksum, StringComparison.Ordinal);
     }

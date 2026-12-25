@@ -223,6 +223,43 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsEqualTo(expected);
     }
 
+    /// <summary>The same goes for a source file in UTF-16 or UTF-32, where a line ending is two or four times as long.</summary>
+    /// <param name="encoding">The encoding, written with its byte order mark.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("utf-16")]
+    [Arguments("utf-16BE")]
+    [Arguments("utf-32")]
+    [Arguments("utf-32BE")]
+    public async Task ChangedSinceBuild_OtherLineEndingsInAWideEncoding(string encoding, CancellationToken ct)
+    {
+        // U+0D0A and U+0A0D hold the bytes of a CR and an LF without being one.
+        const string Compiled = "class C;\n// \u0d0a\u0a0d \ud83d\ude00\n";
+        var wide = Encoding.GetEncoding(encoding);
+        var path = await SourceAsync(Compiled, ct, wide);
+
+        await File.WriteAllTextAsync(path, Compiled.Replace("\n", "\r\n", StringComparison.Ordinal), wide, ct);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsFalse();
+
+        await File.WriteAllTextAsync(path, Compiled + "\r\n", wide, ct);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsTrue();
+    }
+
+    /// <summary>A file that is too large to be the source is not read to its end, and leaves the message as it is.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task ChangedSinceBuild_LargerThanASourceFile_IsFalse(CancellationToken ct)
+    {
+        var path = await SourceAsync("class C;\n", ct);
+        await using (var file = File.OpenWrite(path))
+            file.SetLength(InlineSourceFile.MaxLength);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsTrue();
+
+        await using (var file = File.OpenWrite(path))
+            file.SetLength(InlineSourceFile.MaxLength + 1);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsFalse();
+    }
+
     /// <summary>A file that another program holds for itself leaves the message as it is.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]

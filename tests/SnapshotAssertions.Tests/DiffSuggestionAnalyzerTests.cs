@@ -81,7 +81,7 @@ internal sealed class DiffSuggestionAnalyzerTests
     }
 
     /// <summary>A value that changed counts, also when the other side has the new one in another place: small times repeat
-    /// easily.</summary>
+    /// easily. One on a matching line does not, whatever is added and removed around it.</summary>
     /// <param name="expected">The expected text.</param>
     /// <param name="actual">The actual text.</param>
     /// <param name="pattern">The pattern that is suggested.</param>
@@ -91,6 +91,9 @@ internal sealed class DiffSuggestionAnalyzerTests
     [Arguments("load: 5 ms\nsave: 5 ms\nmax: 7 ms\n", "load: 7 ms\nsave: 5 ms\nmax: 7 ms\n", "elapsed-ms value", 2)]
     [Arguments("load: 0 ms\nsave: 1 ms\n", "load: 1 ms\nsave: 0 ms\n", "elapsed-ms value", 4)]
     [Arguments("first=11111111-2222-3333-4444-555555555555\nsecond=22222222-2222-3333-4444-555555555555\n", "first=22222222-2222-3333-4444-555555555555\nsecond=11111111-2222-3333-4444-555555555555\n", "GUID", 4)]
+    [Arguments("start\nfixed 5 ms\nremoved 7 ms\n", "added 9 ms\nfixed 5 ms\nend\n", "elapsed-ms value", 2)]
+    [Arguments("fixed 5 ms\nend\n", "fixed 5 ms\nadded 5 ms, 9 ms\n", "elapsed-ms value", 1)]
+    [Arguments("took 5 ms\nwaited 7 ms\nend\n", "took 5 ms\nwaited 8 ms\n", "elapsed-ms value", 2)]
     public async Task Compare_ChangedToAValueFromElsewhere_Counts(string expected, string actual, string pattern, int count, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -99,6 +102,16 @@ internal sealed class DiffSuggestionAnalyzerTests
 
         await Assert.That(suggestion.PatternName).IsEqualTo(pattern);
         await Assert.That(suggestion.Count).IsEqualTo(count);
+    }
+
+    /// <summary>The values of a line that moved did not change.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Compare_MovedLine_NotSurfaced(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        await Assert.That(DiffSuggestionAnalyzer.Compare("a: 5 ms\nb\nc\n", "c\nb\na: 5 ms\n")).IsEmpty();
     }
 
     /// <summary>A diff has the line breaks of the renderer: another one, such as a form feed, is part of a line.</summary>

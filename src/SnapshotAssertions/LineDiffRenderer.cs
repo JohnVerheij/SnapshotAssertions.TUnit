@@ -107,7 +107,7 @@ public static class LineDiffRenderer
     /// <param name="actualLines">The actual lines.</param>
     /// <param name="i">The line's index.</param>
     /// <returns><see langword="true"/> for a matching line.</returns>
-    private static bool LinesMatch(string[] expectedLines, string[] actualLines, int i)
+    internal static bool LinesMatch(string[] expectedLines, string[] actualLines, int i)
         => i < expectedLines.Length && i < actualLines.Length && string.Equals(expectedLines[i], actualLines[i], StringComparison.Ordinal);
 
     /// <summary>Writes a run of matching lines: those within <see cref="ContextLines"/> of a shown difference, and one line
@@ -238,7 +238,10 @@ public static class LineDiffRenderer
         return (lf, cr);
     }
 
-    private static string[] SplitLines(string content)
+    /// <summary>Splits a text at its line breaks: CRLF, LF and CR.</summary>
+    /// <param name="content">The text.</param>
+    /// <returns>The lines; the last one is empty when the text ends in a line break.</returns>
+    internal static string[] SplitLines(string content)
         => content.Split(["\r\n", "\n", "\r"], StringSplitOptions.None);
 
     [StructLayout(LayoutKind.Auto)]
