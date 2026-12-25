@@ -8,8 +8,9 @@ namespace SnapshotAssertions;
 /// <summary>
 /// Renders a simple per-line comparison between two strings for use in assertion failure
 /// messages. Output uses unified-diff-style line prefixes (<c>-</c> for expected,
-/// <c>+</c> for actual) and is truncated to the first 20 differing lines so very large
-/// snapshots do not produce an overwhelming wall of text.
+/// <c>+</c> for actual), shows up to three matching lines before and after a difference with the line numbers of the
+/// others (a single other line is shown itself), and is truncated to the first 20 differing lines, so that a large
+/// snapshot does not produce an overwhelming wall of text.
 /// </summary>
 /// <remarks>
 /// The renderer is intentionally naive: lines are compared in lockstep by position, with no
@@ -25,12 +26,17 @@ public static class LineDiffRenderer
     /// (context) lines are not counted toward this limit.</summary>
     public const int MaxDifferingLines = 20;
 
-    /// <summary>Renders a line-by-line diff between <paramref name="expected"/> and <paramref name="actual"/>.</summary>
+    /// <summary>The number of matching lines shown before and after a difference.</summary>
+    private const int ContextLines = 3;
+
+    /// <summary>Renders a line-by-line diff between <paramref name="expected"/> and <paramref name="actual"/>. A final line
+    /// break that both have is not shown as an empty last line.</summary>
     /// <param name="expected">The expected baseline content.</param>
     /// <param name="actual">The actual content produced by the test.</param>
     /// <returns>A multi-line diff string, with each line prefixed by <c> </c> (context),
-    /// <c>-</c> (expected only), or <c>+</c> (actual only). Truncated when the number of
-    /// differing lines exceeds <see cref="MaxDifferingLines"/>.</returns>
+    /// <c>-</c> (expected only), or <c>+</c> (actual only). Two or more matching lines that are further than three lines
+    /// from a difference are one line with their line numbers (<c>... (lines 1-42 match)</c>). Truncated when the number
+    /// of differing lines exceeds <see cref="MaxDifferingLines"/>.</returns>
     /// <exception cref="ArgumentNullException">A required argument is <see langword="null"/>.</exception>
     public static string Render(string expected, string actual)
     {
@@ -38,7 +44,15 @@ public static class LineDiffRenderer
         ArgumentNullException.ThrowIfNull(actual);
 
         using var writer = new StringWriter(CultureInfo.InvariantCulture);
-        var state = WriteLines(writer, SplitLines(expected), SplitLines(actual));
+        var expectedLines = SplitLines(expected);
+        var actualLines = SplitLines(actual);
+        if (expectedLines[^1].Length is 0 && actualLines[^1].Length is 0)
+        {
+            expectedLines = expectedLines[..^1];
+            actualLines = actualLines[..^1];
+        }
+
+        var state = WriteLines(writer, expectedLines, actualLines, firstLine: 1);
         if (!state.Truncated && state.TotalDiffering is 0 && !string.Equals(expected, actual, StringComparison.Ordinal))
             EmitLineEndingHint(writer, expected, actual);
 
@@ -49,11 +63,13 @@ public static class LineDiffRenderer
     /// each line is shown as it is, and no line-ending hint is added, as the line breaks are not part of the lines.</summary>
     /// <param name="expectedLines">The expected lines.</param>
     /// <param name="actualLines">The actual lines.</param>
+    /// <param name="firstLine">The number of the first line, for the line numbers of matching lines that are left
+    /// out.</param>
     /// <returns>The diff, truncated like <see cref="Render"/>.</returns>
-    internal static string RenderLines(string[] expectedLines, string[] actualLines)
+    internal static string RenderLines(string[] expectedLines, string[] actualLines, int firstLine)
     {
         using var writer = new StringWriter(CultureInfo.InvariantCulture);
-        WriteLines(writer, expectedLines, actualLines);
+        WriteLines(writer, expectedLines, actualLines, firstLine);
         return writer.ToString();
     }
 
@@ -61,65 +77,86 @@ public static class LineDiffRenderer
     /// <param name="writer">The destination.</param>
     /// <param name="expectedLines">The expected lines.</param>
     /// <param name="actualLines">The actual lines.</param>
+    /// <param name="firstLine">The number of the first line.</param>
     /// <returns>The final state, for the caller's own hints.</returns>
-    private static DiffState WriteLines(StringWriter writer, string[] expectedLines, string[] actualLines)
+    private static DiffState WriteLines(StringWriter writer, string[] expectedLines, string[] actualLines, int firstLine)
     {
         var state = new DiffState();
+        var matchingFrom = 0;
         var max = Math.Max(expectedLines.Length, actualLines.Length);
         for (var i = 0; i < max; i++)
-            EmitLine(writer, expectedLines, actualLines, i, ref state);
+        {
+            if (LinesMatch(expectedLines, actualLines, i))
+                continue;
+
+            if (!state.Truncated)
+                WriteMatchingLines(writer, expectedLines, matchingFrom, i, state.DifferingEmitted < MaxDifferingLines, firstLine);
+            EmitDifference(writer, expectedLines, actualLines, i, ref state);
+            matchingFrom = i + 1;
+        }
 
         if (state.Truncated)
             EmitTruncationFooter(writer, state.TotalDiffering);
+        else
+            WriteMatchingLines(writer, expectedLines, matchingFrom, max, differenceFollows: false, firstLine);
         return state;
     }
 
-    private static void EmitLine(TextWriter writer, string[] expectedLines, string[] actualLines, int i, ref DiffState state)
+    /// <summary>Returns whether both sides have a line and the two are equal.</summary>
+    /// <param name="expectedLines">The expected lines.</param>
+    /// <param name="actualLines">The actual lines.</param>
+    /// <param name="i">The line's index.</param>
+    /// <returns><see langword="true"/> for a matching line.</returns>
+    private static bool LinesMatch(string[] expectedLines, string[] actualLines, int i)
+        => i < expectedLines.Length && i < actualLines.Length && string.Equals(expectedLines[i], actualLines[i], StringComparison.Ordinal);
+
+    /// <summary>Writes a run of matching lines: those within <see cref="ContextLines"/> of a shown difference, and one line
+    /// with the numbers of the others. One line is not left out, as the line that says so is as long.</summary>
+    /// <param name="writer">The destination.</param>
+    /// <param name="lines">The expected lines.</param>
+    /// <param name="from">The index of the first line of the run; above 0, a difference precedes it.</param>
+    /// <param name="to">The index after its last line.</param>
+    /// <param name="differenceFollows">Whether a difference that is shown follows it.</param>
+    /// <param name="firstLine">The number of the first line of the text.</param>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "TextWriter writes are dispatched against an in-memory StringWriter; no IO occurs and making the helper async would propagate Task-returning signatures with no benefit.")]
+    private static void WriteMatchingLines(StringWriter writer, string[] lines, int from, int to, bool differenceFollows, int firstLine)
+    {
+        var hiddenFrom = from > 0 ? from + ContextLines : from;
+        var hiddenTo = differenceFollows ? to - ContextLines : to;
+        if (hiddenTo - hiddenFrom < 2)
+        {
+            hiddenFrom = to;
+            hiddenTo = to;
+        }
+
+        for (var i = from; i < hiddenFrom; i++)
+            WriteLine(writer, ' ', lines[i]);
+        if (hiddenTo > hiddenFrom)
+            writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "... (lines {0}-{1} match)", firstLine + hiddenFrom, firstLine + hiddenTo - 1));
+        for (var i = hiddenTo; i < to; i++)
+            WriteLine(writer, ' ', lines[i]);
+    }
+
+    /// <summary>Counts a difference and writes its lines while the limit allows it: each write checks the limit, so that a
+    /// replaced line (one <c>-</c> and one <c>+</c> line) cannot go over it by one.</summary>
+    /// <param name="writer">The destination.</param>
+    /// <param name="expectedLines">The expected lines.</param>
+    /// <param name="actualLines">The actual lines.</param>
+    /// <param name="i">The line's index.</param>
+    /// <param name="state">The state so far.</param>
+    private static void EmitDifference(StringWriter writer, string[] expectedLines, string[] actualLines, int i, ref DiffState state)
     {
         var hasExpected = i < expectedLines.Length;
         var hasActual = i < actualLines.Length;
-
-        if (LinesMatch(hasExpected, hasActual, expectedLines, actualLines, i))
-        {
-            EmitMatchingLine(writer, expectedLines[i], ref state);
-            return;
-        }
-
-        AccumulateDifferingTotal(hasExpected, hasActual, ref state);
-        if (state.Truncated)
-            return;
-
-        EmitDifferingPair(writer, hasExpected, hasActual, expectedLines, actualLines, i, ref state);
-    }
-
-    private static bool LinesMatch(bool hasExpected, bool hasActual, string[] expectedLines, string[] actualLines, int i)
-        => hasExpected && hasActual && string.Equals(expectedLines[i], actualLines[i], StringComparison.Ordinal);
-
-    private static void EmitMatchingLine(TextWriter writer, string content, ref DiffState state)
-    {
-        if (!state.Truncated)
-            WriteLine(writer, ' ', content);
-    }
-
-    private static void AccumulateDifferingTotal(bool hasExpected, bool hasActual, ref DiffState state)
-    {
         state.TotalDiffering += hasExpected ? 1 : 0;
         state.TotalDiffering += hasActual ? 1 : 0;
-    }
-
-    // Check before each write so a replacement-style diff (one '-' line followed by one
-    // '+' line on the same position) cannot exceed MaxDifferingLines by emitting both
-    // lines after the cap. The post-write toggle the previous implementation used could
-    // emit MaxDifferingLines + 1 lines.
-    private static void EmitDifferingPair(TextWriter writer, bool hasExpected, bool hasActual, string[] expectedLines, string[] actualLines, int i, ref DiffState state)
-    {
-        if (hasExpected && !TryEmitDifferingLine(writer, '-', expectedLines[i], ref state))
+        if (state.Truncated || (hasExpected && !TryEmitDifferingLine(writer, '-', expectedLines[i], ref state)))
             return;
         if (hasActual)
             TryEmitDifferingLine(writer, '+', actualLines[i], ref state);
     }
 
-    private static bool TryEmitDifferingLine(TextWriter writer, char prefix, string content, ref DiffState state)
+    private static bool TryEmitDifferingLine(StringWriter writer, char prefix, string content, ref DiffState state)
     {
         if (state.DifferingEmitted >= MaxDifferingLines)
         {
@@ -156,7 +193,7 @@ public static class LineDiffRenderer
 
     // Emitted when the strings are unequal but the line-by-line view found no differing lines: the
     // only difference is in the line endings themselves, which SplitLines consumes (so the diff above
-    // shows every line as context). Names each side's detected ending so the cause is obvious rather
+    // has no line with a - or a +). Names each side's detected ending so the cause is obvious rather
     // than a "did not match" with a diff that shows nothing.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "TextWriter writes are dispatched against an in-memory StringWriter; no IO occurs and making the helper async would propagate Task-returning signatures with no benefit.")]
     private static void EmitLineEndingHint(TextWriter writer, string expected, string actual)

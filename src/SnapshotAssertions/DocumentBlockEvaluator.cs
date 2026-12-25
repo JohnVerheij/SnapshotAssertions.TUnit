@@ -188,7 +188,7 @@ public static class DocumentBlockEvaluator
         var current = new string[end - begin - 1];
         for (var i = 0; i < current.Length; i++)
             current[i] = document.Content(begin + 1 + i);
-        return DocumentBlockResult.Mismatched(fullPath, begin + 2 + first, LineDiffRenderer.RenderLines(current, block));
+        return DocumentBlockResult.Mismatched(fullPath, begin + 2 + first, LineDiffRenderer.RenderLines(current, block, begin + 2));
     }
 
     /// <summary>Finds the begin marker's line, which must be the only one.</summary>

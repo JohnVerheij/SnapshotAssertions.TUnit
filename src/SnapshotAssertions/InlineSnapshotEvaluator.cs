@@ -18,7 +18,8 @@ namespace SnapshotAssertions;
 /// accept mode rewrote it, which a journal next to the file's lock file records for every process of the build. Rewrites
 /// of one file run one at a time, within a process and across processes. A call that another process already rewrote
 /// with the same value passes. In accept mode a matching value is checked against the source file too, when the file can
-/// be trusted.
+/// be trusted. Without accept mode the source file is read only when the comparison fails, to say in the message that it
+/// changed after the build.
 /// </remarks>
 public static class InlineSnapshotEvaluator
 {
@@ -96,9 +97,10 @@ public static class InlineSnapshotEvaluator
         if (acceptMode)
             return await InlineSnapshotRewriter.AcceptAsync(site, written, options, matched, AppContext.BaseDirectory, cancellationToken).ConfigureAwait(false);
 
+        var sourceChanged = await InlineSourceFile.ChangedSinceBuildAsync(site.FilePath, AppContext.BaseDirectory, cancellationToken).ConfigureAwait(false);
         return site.Expected is null
-            ? InlineSnapshotResult.NoExpectedValue(site, written)
-            : InlineSnapshotResult.Mismatched(site, SnapshotEvaluator.RenderMismatchDiff(site.Expected, written, options));
+            ? InlineSnapshotResult.NoExpectedValue(site, written, sourceChanged)
+            : InlineSnapshotResult.Mismatched(site, SnapshotEvaluator.RenderMismatchDiff(site.Expected, written, options), sourceChanged);
     }
 
     /// <summary>The refusal of options that compare line endings.</summary>

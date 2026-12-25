@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using SnapshotAssertions;
@@ -53,6 +54,72 @@ internal sealed class DiffSuggestionAnalyzerTests
         await Assert.That(result.Count).IsEqualTo(0);
     }
 
+    /// <summary>A value that both sides have is not the difference: next to a changed one, on a matching line, or on a line
+    /// that moved.</summary>
+    [Test]
+    public async Task DiffWithTheSameValueOnBothSides_NotSurfaced(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string Id = "11111111-2222-3333-4444-555555555555";
+
+        await Assert.That(DiffSuggestionAnalyzer.Analyze($"-order={Id} objects=3\n+order={Id} objects=2\n")).IsEmpty();
+        await Assert.That(DiffSuggestionAnalyzer.Analyze($" order={Id}\n-objects=3\n+objects=2 of {Id}\n")).IsEmpty();
+        await Assert.That(DiffSuggestionAnalyzer.Analyze($"-order={Id}\n+started\n-took 42ms\n+order={Id}\n+took 42ms\n")).IsEmpty();
+    }
+
+    /// <summary>Of the values on a differing line only those that the other side does not have count, each occurrence.</summary>
+    [Test]
+    public async Task DiffWithOneSidedValues_CountsOnlyThose(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string Fixed = "11111111-2222-3333-4444-555555555555";
+
+        var suggestions = DiffSuggestionAnalyzer.Analyze(
+            $"-{Fixed} 22222222-2222-3333-4444-555555555555\n+{Fixed} 33333333-2222-3333-4444-555555555555 33333333-2222-3333-4444-555555555555\n");
+
+        await Assert.That(suggestions.Single()).IsEqualTo(new DiffSuggestion("GUID", 3, "Consider .WithScrubber(Scrubbers.Guid)"));
+    }
+
+    /// <summary>A value that changed counts, also when the other side has the new one in another place: small times repeat
+    /// easily.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <param name="pattern">The pattern that is suggested.</param>
+    /// <param name="count">The number of values that differ.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("load: 5 ms\nsave: 5 ms\nmax: 7 ms\n", "load: 7 ms\nsave: 5 ms\nmax: 7 ms\n", "elapsed-ms value", 2)]
+    [Arguments("load: 0 ms\nsave: 1 ms\n", "load: 1 ms\nsave: 0 ms\n", "elapsed-ms value", 4)]
+    [Arguments("first=11111111-2222-3333-4444-555555555555\nsecond=22222222-2222-3333-4444-555555555555\n", "first=22222222-2222-3333-4444-555555555555\nsecond=11111111-2222-3333-4444-555555555555\n", "GUID", 4)]
+    public async Task Compare_ChangedToAValueFromElsewhere_Counts(string expected, string actual, string pattern, int count, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var suggestion = DiffSuggestionAnalyzer.Compare(expected, actual).Single();
+
+        await Assert.That(suggestion.PatternName).IsEqualTo(pattern);
+        await Assert.That(suggestion.Count).IsEqualTo(count);
+    }
+
+    /// <summary>A diff has the line breaks of the renderer: another one, such as a form feed, is part of a line.</summary>
+    /// <param name="separator">The character.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments('\f')]
+    [Arguments('\u0085')]
+    [Arguments('\u2028')]
+    [Arguments('\u2029')]
+    public async Task Analyze_OtherLineBreakInALine_IsPartOfTheLine(char separator, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var suggestions = DiffSuggestionAnalyzer.Analyze(
+            $"-page{separator}id=11111111-2222-3333-4444-555555555555\n+page{separator}id=22222222-2222-3333-4444-555555555555\n");
+
+        await Assert.That(suggestions.Single()).IsEqualTo(new DiffSuggestion("GUID", 2, "Consider .WithScrubber(Scrubbers.Guid)"));
+    }
+
+    /// <summary>A diff without a known pattern yields no suggestion.</summary>
     [Test]
     public async Task DiffWithNoKnownPatterns_ReturnsEmptyList(CancellationToken ct)
     {

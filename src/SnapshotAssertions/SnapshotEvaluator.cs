@@ -158,24 +158,25 @@ public static class SnapshotEvaluator
     }
 
     /// <summary>
-    /// Renders the failure diff for a mismatch: the line-by-line view of the two normalized forms,
-    /// followed by the trailing-newline policy hint when a
+    /// Renders the failure diff for a mismatch, with the scrubber suggestions: the line-by-line view of the two normalized
+    /// forms, followed by the trailing-newline policy hint when a
     /// <see cref="SnapshotTrailingNewline.Forbidden"/> violation is a reason the comparison failed.
-    /// The line view alone can show every line as context in that case (both sides end with a
+    /// The line view alone can show no difference in that case (both sides end with a
     /// newline and are otherwise identical), so the hint names the cause explicitly. The renderer's
-    /// output is newline-terminated whenever it emitted anything, and a violation implies at least
-    /// one non-empty side, so the hint always starts on its own line.
+    /// output is newline-terminated whenever it emitted anything, so the hint always starts on its own line.
     /// </summary>
     /// <param name="expectedContent">The raw expected baseline content as read from disk.</param>
     /// <param name="normalizedActual">The already-normalized actual content.</param>
     /// <param name="options">The comparison options.</param>
-    /// <returns>The rendered diff text for <see cref="SnapshotResult.Mismatched"/>.</returns>
-    internal static string RenderMismatchDiff(string expectedContent, string normalizedActual, SnapshotOptions options)
+    /// <returns>The rendered diff and its suggestions.</returns>
+    internal static MismatchDiff RenderMismatchDiff(string expectedContent, string normalizedActual, SnapshotOptions options)
     {
         var normalizedExpected = SnapshotComparer.NormalizeForWrite(expectedContent, options);
         var diff = LineDiffRenderer.Render(normalizedExpected, normalizedActual);
         var policyViolation = SnapshotComparer.DescribeTrailingNewlineViolation(normalizedActual, normalizedExpected, options);
-        return policyViolation is null ? diff : diff + policyViolation + Environment.NewLine;
+        return new MismatchDiff(
+            policyViolation is null ? diff : diff + policyViolation + Environment.NewLine,
+            DiffSuggestionWriter.Render(DiffSuggestionAnalyzer.Compare(normalizedExpected, normalizedActual)));
     }
 
     /// <summary>

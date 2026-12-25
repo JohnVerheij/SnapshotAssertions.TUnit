@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -117,6 +118,24 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(result.IsPass).IsFalse();
         await Assert.That(File.Exists(paths.ActualFilePath)).IsTrue();
         await Assert.That(result.Diff).IsNotNull();
+    }
+
+    /// <summary>The suggestions come from the whole texts and not from the diff, which leaves out matching lines and stops
+    /// after 20 differing ones.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task MismatchedContent_SuggestionsAreForTheWholeTexts(CancellationToken cancellationToken)
+    {
+        const string Id = "11111111-2222-3333-4444-555555555555";
+        var sameId = $"order {Id}\nb\nc\nd\ne\nf\n";
+        var expectedIds = string.Concat(Enumerable.Range(10, 40).Select(static i => $"{i}111111-2222-3333-4444-555555555555\n"));
+        var actualIds = string.Concat(Enumerable.Range(50, 40).Select(static i => $"{i}111111-2222-3333-4444-555555555555\n"));
+
+        var leftOut = await DescribeMismatchAsync(sameId + "started\n", sameId + $"started {Id}\n", cancellationToken).ConfigureAwait(false);
+        var cutOff = await DescribeMismatchAsync(expectedIds, actualIds, cancellationToken).ConfigureAwait(false);
+
+        await Assert.That(leftOut).Contains("... (lines 1-3 match)").And.DoesNotContain("Suggestion");
+        await Assert.That(cutOff).Contains("truncated; 80 differing").And.Contains("80 matches for GUID.");
     }
 
     /// <summary>No expected file produces a NoBaseline outcome with the actual file written.</summary>
@@ -603,6 +622,18 @@ internal sealed class SnapshotEvaluatorTests
         cancellationToken.ThrowIfCancellationRequested();
         foreach (var directory in TempDirectories)
             Directory.Delete(directory, recursive: true);
+    }
+
+    /// <summary>Compares two texts that differ and gets the failure message.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    /// <returns>The message.</returns>
+    private static async Task<string> DescribeMismatchAsync(string expected, string actual, CancellationToken cancellationToken)
+    {
+        var (paths, _) = await CreateScenarioAsync(actual, expected, cancellationToken).ConfigureAwait(false);
+        var result = await SnapshotEvaluator.EvaluateAsync(actual, paths, SnapshotOptions.Default, acceptModeOverride: false, cancellationToken).ConfigureAwait(false);
+        return result.Describe();
     }
 
     private static string CreateTempDirectory()

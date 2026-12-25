@@ -66,7 +66,6 @@ internal sealed class FailureMessageTests
                 + " a\n"
                 + "-b\n"
                 + "+c\n"
-                + " \n"
                 + "\n"
                 + "To accept the change, copy the actual file over the expected file\n"
                 + "(for an .expected.txt file in the build output's Snapshots/ folder, over the one at the matching path in the project's Snapshots/ folder),\n"
@@ -80,7 +79,7 @@ internal sealed class FailureMessageTests
     }
 
     /// <summary>Content that differs only in its line endings, under <see cref="SnapshotLineEndingMode.Ordinal"/> (the
-    /// default ignores them): the diff shows every line as context and the hint names both endings.</summary>
+    /// default ignores them): the diff shows no difference and the hint names both endings.</summary>
     [Test]
     public async Task LineEndingOnlyDifference_MessageIsPinned(CancellationToken cancellationToken)
     {
@@ -99,9 +98,7 @@ internal sealed class FailureMessageTests
                 + $"  Expected: {paths.ExpectedFilePath}\n"
                 + $"  Actual:   {paths.ActualFilePath}\n"
                 + "\n"
-                + " a\n"
-                + " b\n"
-                + " \n"
+                + "... (lines 1-2 match)\n"
                 + "(no per-line differences: the content differs only in line endings, which the line view does not show. expected: LF, actual: CRLF. A snapshot compares them only under LineEndingMode = Ordinal: leave LineEndingMode at its default (NormalizeToLF) to ignore them, or enforce one ending with a .gitattributes 'eol=lf' rule.)\n"
                 + "\n"
                 + "To accept the change, copy the actual file over the expected file\n"
@@ -133,9 +130,7 @@ internal sealed class FailureMessageTests
                 + $"  Expected: {paths.ExpectedFilePath}\n"
                 + $"  Actual:   {paths.ActualFilePath}\n"
                 + "\n"
-                + " a\n"
-                + " b\n"
-                + " \n"
+                + "... (lines 1-2 match)\n"
                 + "(trailing newline policy: SnapshotTrailingNewline.Forbidden does not allow a trailing newline on either side, but both the expected baseline and the actual content end with a trailing newline. Remove it from the producer and the baseline, or choose SnapshotTrailingNewline.Optional to ignore it or Required to preserve and compare it.)\n"
                 + "\n"
                 + "To accept the change, copy the actual file over the expected file\n"

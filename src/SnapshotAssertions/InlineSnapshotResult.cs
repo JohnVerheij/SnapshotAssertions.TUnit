@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.Text;
 
 namespace SnapshotAssertions;
 
@@ -11,25 +10,33 @@ namespace SnapshotAssertions;
 /// </summary>
 public sealed class InlineSnapshotResult
 {
+    /// <summary>What to do when the source file changed after the build: the expected value of this run is an old
+    /// one.</summary>
+    private const string SourceChangedAdvice = "The source file changed after the build, as it does when accept mode writes a value into it, so this run compared with the text of the build. Build, and run the test again.";
+
     /// <summary>The value without an expected value, as it would be written; <see langword="null"/> otherwise.</summary>
     private readonly string? _actual;
 
-    /// <summary>The diff of a mismatch; <see langword="null"/> otherwise.</summary>
-    private readonly string? _diff;
+    /// <summary>The diff of a mismatch, with its suggestions; empty otherwise.</summary>
+    private readonly MismatchDiff _diff;
+
+    /// <summary>Whether the source file changed after the build, for a result that fails.</summary>
+    private readonly bool _sourceChanged;
 
     /// <summary>Initializes a result.</summary>
     /// <param name="outcome">The classification.</param>
-    /// <param name="filePath">The source file, as recorded.</param>
-    /// <param name="lineNumber">The line of the call's opening parenthesis.</param>
+    /// <param name="site">The call.</param>
     /// <param name="actual">The value, for a call without an expected value.</param>
     /// <param name="diff">The diff, for a mismatch.</param>
-    private InlineSnapshotResult(SnapshotMatchOutcome outcome, string filePath, int lineNumber, string? actual, string? diff)
+    /// <param name="sourceChanged">Whether the source file changed after the build.</param>
+    private InlineSnapshotResult(SnapshotMatchOutcome outcome, InlineSnapshotSite site, string? actual = null, MismatchDiff diff = default, bool sourceChanged = false)
     {
         Outcome = outcome;
-        FilePath = filePath;
-        LineNumber = lineNumber;
+        FilePath = site.FilePath;
+        LineNumber = site.LineNumber;
         _actual = actual;
         _diff = diff;
+        _sourceChanged = sourceChanged;
     }
 
     /// <summary>The classification. <see cref="SnapshotMatchOutcome.NoBaseline"/> means the call has no expected value;
@@ -80,31 +87,34 @@ public sealed class InlineSnapshotResult
     /// <param name="site">The call.</param>
     /// <returns>The result.</returns>
     internal static InlineSnapshotResult Matched(InlineSnapshotSite site)
-        => new(SnapshotMatchOutcome.Matched, site.FilePath, site.LineNumber, actual: null, diff: null);
+        => new(SnapshotMatchOutcome.Matched, site);
 
     /// <summary>Creates a result for a value accept mode wrote into the call, or found written there.</summary>
     /// <param name="site">The call.</param>
     /// <returns>The result.</returns>
     internal static InlineSnapshotResult Accepted(InlineSnapshotSite site)
-        => new(SnapshotMatchOutcome.Accepted, site.FilePath, site.LineNumber, actual: null, diff: null);
+        => new(SnapshotMatchOutcome.Accepted, site);
 
     /// <summary>Creates a result for a call without an expected value.</summary>
     /// <param name="site">The call.</param>
     /// <param name="actual">The value as it would be written.</param>
+    /// <param name="sourceChanged">Whether the source file changed after the build.</param>
     /// <returns>The result.</returns>
-    internal static InlineSnapshotResult NoExpectedValue(InlineSnapshotSite site, string actual)
-        => new(SnapshotMatchOutcome.NoBaseline, site.FilePath, site.LineNumber, actual, diff: null);
+    internal static InlineSnapshotResult NoExpectedValue(InlineSnapshotSite site, string actual, bool sourceChanged)
+        => new(SnapshotMatchOutcome.NoBaseline, site, actual, sourceChanged: sourceChanged);
 
     /// <summary>Creates a result for a value that differs from the call's expected value.</summary>
     /// <param name="site">The call.</param>
-    /// <param name="diff">The diff.</param>
+    /// <param name="diff">The diff and its suggestions.</param>
+    /// <param name="sourceChanged">Whether the source file changed after the build.</param>
     /// <returns>The result.</returns>
-    internal static InlineSnapshotResult Mismatched(InlineSnapshotSite site, string diff)
-        => new(SnapshotMatchOutcome.Mismatched, site.FilePath, site.LineNumber, actual: null, diff);
+    internal static InlineSnapshotResult Mismatched(InlineSnapshotSite site, MismatchDiff diff, bool sourceChanged)
+        => new(SnapshotMatchOutcome.Mismatched, site, diff: diff, sourceChanged: sourceChanged);
 
     /// <summary>Writes the description of a call without an expected value: the value on one line, or its lines
-    /// indented (at most <see cref="LineDiffRenderer.MaxDifferingLines"/>), the scrubber suggestions for them, and how
-    /// to write it into the call.</summary>
+    /// indented (at most <see cref="LineDiffRenderer.MaxDifferingLines"/>), and how to write it into the call. Without an
+    /// expected value nothing differs yet, so there is no scrubber suggestion: a value that looks volatile can be what the
+    /// test checks.</summary>
     /// <param name="writer">The destination.</param>
     /// <param name="call">The call's file and line.</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "A synchronous TextWriter contract.")]
@@ -115,37 +125,26 @@ public sealed class InlineSnapshotResult
         var value = _actual!.Replace("\r\n", "\n", StringComparison.Ordinal);
         var endsWithLineBreak = value.Length > 0 && value[^1] is '\n';
         var lines = (endsWithLineBreak ? value[..^1] : value).Split('\n');
-        var suggestionInput = new StringBuilder();
         if (lines.Length is 1 && !endsWithLineBreak)
-        {
             writer.WriteLine("  Actual: " + (value.Length is 0 ? "(the empty string)" : value));
-            suggestionInput.Append('+').Append(value).Append('\n');
-        }
         else
-        {
-            WriteActualLines(writer, lines, suggestionInput);
-        }
+            WriteActualLines(writer, lines);
 
-        DiffSuggestionWriter.Write(writer, suggestionInput.ToString());
         writer.WriteLine();
-        writer.WriteLine("To write the actual value into the call, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.");
+        writer.WriteLine(_sourceChanged ? SourceChangedAdvice : "To write the actual value into the call, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.");
     }
 
     /// <summary>Writes the lines of a value without an expected value, indented, at most
-    /// <see cref="LineDiffRenderer.MaxDifferingLines"/>, and adds them to the input of the scrubber suggestions.</summary>
+    /// <see cref="LineDiffRenderer.MaxDifferingLines"/>.</summary>
     /// <param name="writer">The destination.</param>
     /// <param name="lines">The value's lines.</param>
-    /// <param name="suggestionInput">The lines in diff form, for the scrubber suggestions.</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "A synchronous TextWriter contract.")]
-    private static void WriteActualLines(TextWriter writer, string[] lines, StringBuilder suggestionInput)
+    private static void WriteActualLines(TextWriter writer, string[] lines)
     {
         writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "  Actual ({0} {1}):", lines.Length, lines.Length is 1 ? "line" : "lines"));
         var shown = Math.Min(lines.Length, LineDiffRenderer.MaxDifferingLines);
         for (var i = 0; i < shown; i++)
-        {
             writer.WriteLine("    " + lines[i]);
-            suggestionInput.Append('+').Append(lines[i]).Append('\n');
-        }
 
         if (lines.Length > shown)
             writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "    ... ({0} more lines)", lines.Length - shown));
@@ -161,17 +160,10 @@ public sealed class InlineSnapshotResult
         writer.WriteLine("Inline snapshot did not match.");
         writer.WriteLine("  Call: " + call);
         writer.WriteLine("  Diff: '-' lines are the inline snapshot's, '+' lines the actual value's");
-        var diff = _diff!;
-        if (diff.Length > 0)
-        {
-            writer.WriteLine();
-            writer.Write(diff);
-            if (diff[^1] is not '\n')
-                writer.WriteLine();
-            DiffSuggestionWriter.Write(writer, diff);
-        }
-
         writer.WriteLine();
-        writer.WriteLine("To rewrite the inline snapshot with the actual value, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.");
+        writer.Write(_diff.Text);
+        writer.Write(_diff.Suggestions);
+        writer.WriteLine();
+        writer.WriteLine(_sourceChanged ? SourceChangedAdvice : "To rewrite the inline snapshot with the actual value, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.");
     }
 }

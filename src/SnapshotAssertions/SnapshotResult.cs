@@ -11,12 +11,18 @@ namespace SnapshotAssertions;
 /// </summary>
 public sealed record SnapshotResult
 {
+    /// <summary>The scrubber suggestions of a mismatch, as they are shown below the diff; otherwise empty. A text rather than
+    /// the list, as the fields of a record take part in its equality.</summary>
+    private readonly string _suggestions;
+
     private SnapshotResult(
         SnapshotMatchOutcome outcome,
         string expectedFilePath,
         string? actualFilePath,
-        string? diff)
+        string? diff,
+        string suggestions = "")
     {
+        _suggestions = suggestions;
         Outcome = outcome;
         ExpectedFilePath = expectedFilePath;
         ActualFilePath = actualFilePath;
@@ -66,8 +72,17 @@ public sealed record SnapshotResult
         ArgumentNullException.ThrowIfNull(expectedFilePath);
         ArgumentNullException.ThrowIfNull(actualFilePath);
         ArgumentNullException.ThrowIfNull(diff);
-        return new SnapshotResult(SnapshotMatchOutcome.Mismatched, expectedFilePath, actualFilePath, diff);
+        return Mismatched(expectedFilePath, actualFilePath, new MismatchDiff(diff, DiffSuggestionWriter.Render(DiffSuggestionAnalyzer.Analyze(diff))));
     }
+
+    /// <summary>Constructs a <see cref="SnapshotMatchOutcome.Mismatched"/> result with the suggestions for the whole
+    /// texts.</summary>
+    /// <param name="expectedFilePath">Absolute path to the expected baseline file.</param>
+    /// <param name="actualFilePath">Absolute path to the written actual file.</param>
+    /// <param name="diff">The diff and its suggestions.</param>
+    /// <returns>A failing result describing the mismatch.</returns>
+    internal static SnapshotResult Mismatched(string expectedFilePath, string actualFilePath, MismatchDiff diff)
+        => new(SnapshotMatchOutcome.Mismatched, expectedFilePath, actualFilePath, diff.Text, diff.Suggestions);
 
     /// <summary>Constructs a <see cref="SnapshotMatchOutcome.NoBaseline"/> result.</summary>
     /// <param name="expectedFilePath">Absolute path to where the expected file would be.</param>
@@ -152,7 +167,7 @@ public sealed record SnapshotResult
                 writer.Write(Diff);
                 if (Diff[^1] != '\n')
                     writer.WriteLine();
-                DiffSuggestionWriter.Write(writer, Diff);
+                writer.Write(_suggestions);
             }
             writer.WriteLine();
             writer.WriteLine("To accept the change, copy the actual file over the expected file");

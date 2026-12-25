@@ -156,6 +156,19 @@ internal sealed class DocumentBlockEvaluatorTests
             + "To write the actual block into the document, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.\n");
     }
 
+    /// <summary>Matching lines that are left out of the diff have the line numbers of the document.</summary>
+    [Test]
+    public async Task Mismatch_LongBlock_NumbersTheLinesOfTheDocument(CancellationToken cancellationToken)
+    {
+        var path = await CreateDocumentAsync($"# Title\n{Begin}\na\nb\nc\nd\ne\nf\n{End}\n", cancellationToken);
+
+        var result = await DocumentBlockEvaluator.EvaluateAsync("a\nb\nc\nd\ne\nx\n", path, Begin, End, false, cancellationToken);
+
+        await Assert.That(Lf(result.Describe()))
+            .Contains($"{path}:8 (the first difference)")
+            .And.Contains("\n... (lines 3-4 match)\n c\n d\n e\n-f\n+x\n");
+    }
+
     /// <summary>An actual block that extends the document's block differs at the end marker's line, where its next line
     /// would go; a shorter one at its own end.</summary>
     [Test]

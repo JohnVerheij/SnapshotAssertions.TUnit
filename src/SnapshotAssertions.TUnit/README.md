@@ -156,7 +156,7 @@ The built-in indexed scrubbers emit `<kind:N>` tokens where N is assigned by fir
 
 ## Smart-diff suggestions in failure messages
 
-On a snapshot mismatch, the failure message now scans the rendered diff for known volatile patterns and recommends applicable built-in scrubbers automatically. No configuration is required. Wider diffs that match many patterns get a top-3 list plus a `... and N more` rollup, so the failure message stays scannable.
+On a snapshot mismatch, the failure message looks for known volatile patterns in the values that differ and recommends the built-in scrubbers for them. No configuration is required. Wider diffs that match many patterns get a top-3 list plus a `... and N more` rollup, so the failure message stays scannable.
 
 [Smart-diff suggestions reference on GitHub.](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#cookbook-common-patterns)
 

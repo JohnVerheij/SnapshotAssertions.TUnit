@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -9,15 +10,13 @@ namespace SnapshotAssertions;
 /// Scans the rendered diff from a snapshot mismatch for known volatile patterns
 /// (GUID, GUID N-format, ISO 8601 timestamp, Unix epoch milliseconds, elapsed ms) and
 /// surfaces <see cref="DiffSuggestion"/> entries recommending applicable built-in
-/// scrubbers. Pure: no IO, no allocation beyond the result list and the per-pattern
-/// match enumeration.
+/// scrubbers. Pure: no IO.
 /// </summary>
 /// <remarks>
-/// <para>The analyzer counts regex matches only on lines that begin with the diff
-/// markers <c>+</c> or <c>-</c> (i.e. the differing lines emitted by
-/// <see cref="LineDiffRenderer"/>). Context lines that match between expected and
-/// actual are skipped so a pattern that appears in both sides without drift does NOT
-/// surface as a suggestion.</para>
+/// <para>The values of a pattern are compared in their order. When both sides have as many of them, those that differ from
+/// the one in the same place on the other side count, so two elapsed times that swapped places do. When one side has more
+/// than the other, the values that the other side does not have count, each occurrence. So a GUID that did not change
+/// itself does not count, not even on a line that differs.</para>
 /// <para>The result list is sorted by <see cref="DiffSuggestion.Count"/> descending,
 /// stable secondary ordering by pattern declaration order. Patterns with zero hits are
 /// omitted. Callers that want to cap the suggestion list at a maximum count (e.g. the
@@ -31,23 +30,40 @@ public static class DiffSuggestionAnalyzer
     /// matching scrubber recommendations.
     /// </summary>
     /// <param name="diff">A rendered diff string, typically the <see cref="SnapshotResult.Diff"/>
-    /// property. Lines beginning with <c>+</c> or <c>-</c> are scanned; other lines are skipped.
-    /// May be empty (yields an empty result list).</param>
+    /// property. A line that begins with <c>-</c> is on the expected side, one with <c>+</c> on the actual side, and one
+    /// with a space (a matching line) on both; other lines are skipped. A line the diff leaves out is not seen, so a value
+    /// on it can count as one that the other side does not have. May be empty (yields an empty result list).</param>
     /// <returns>The list of suggestions, sorted by hit count descending. Empty if the diff is
-    /// empty, has no differing lines, or contains no known patterns.</returns>
+    /// empty, has no differing lines, or no known pattern has a value that differs.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="diff"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<DiffSuggestion> Analyze(string diff)
     {
         ArgumentNullException.ThrowIfNull(diff);
 
-        if (diff.Length is 0)
-            return [];
+        var expected = new StringBuilder();
+        var actual = new StringBuilder();
+        foreach (var range in diff.AsSpan().Split('\n'))
+        {
+            // Only at the line breaks of the renderer: a form feed, for one, is part of a line there.
+            var line = diff.AsSpan()[range].TrimEnd('\r');
+            if (line.IsEmpty)
+                continue;
+            if (line[0] is '-' or ' ')
+                expected.Append(line[1..]).Append('\n');
+            if (line[0] is '+' or ' ')
+                actual.Append(line[1..]).Append('\n');
+        }
 
-        var differingContent = ExtractDifferingLines(diff);
-        if (differingContent.Length is 0)
-            return [];
+        return Compare(expected.ToString(), actual.ToString());
+    }
 
-        var results = CollectMatchingCandidates(differingContent);
+    /// <summary>Scans two whole texts for the values of the five patterns that differ.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <returns>The suggestions, sorted as <see cref="Analyze"/> says.</returns>
+    internal static IReadOnlyList<DiffSuggestion> Compare(string expected, string actual)
+    {
+        var results = CollectMatchingCandidates(expected, actual);
         SortByCountDescendingThenDeclarationOrder(results);
         return ProjectToReadOnlyList(results);
     }
@@ -63,14 +79,14 @@ public static class DiffSuggestionAnalyzer
         ("elapsed-ms value", Scrubbers.ElapsedMsPatternRegex, "Consider .WithScrubber(Scrubbers.ElapsedMs)"),
     ];
 
-    private static List<(DiffSuggestion Suggestion, int Order)> CollectMatchingCandidates(string differingContent)
+    private static List<(DiffSuggestion Suggestion, int Order)> CollectMatchingCandidates(string expected, string actual)
     {
         var candidates = GetCandidates();
         var results = new List<(DiffSuggestion, int)>(candidates.Length);
         for (var i = 0; i < candidates.Length; i++)
         {
             var (name, regex, recommendation) = candidates[i];
-            var count = CountMatches(regex, differingContent);
+            var count = CountDiffering(regex, expected, actual);
             if (count > 0)
             {
                 results.Add((new DiffSuggestion(name, count, recommendation), i));
@@ -98,58 +114,41 @@ public static class DiffSuggestionAnalyzer
         return ordered;
     }
 
-    private static string ExtractDifferingLines(string diff)
+    /// <summary>Counts the values of a pattern that differ between two texts: in the same place when both have as many, and
+    /// otherwise those that the other text does not have.</summary>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
+    /// <returns>The count, of both texts together.</returns>
+    private static int CountDiffering(Regex pattern, string expected, string actual)
     {
-        // Walk the diff line-by-line. Lines that begin with '+' or '-' are differing-line
-        // markers from LineDiffRenderer; everything else (context lines, blank separators,
-        // truncation markers) is skipped. Returned string is the concatenation of differing
-        // lines (without their marker prefix) separated by '\n'.
-        var sb = new StringBuilder();
-        var start = 0;
-        for (var i = 0; i < diff.Length; i++)
-        {
-            if (diff[i] is '\n')
-            {
-                AppendIfDiffering(sb, diff, start, i);
-                start = i + 1;
-            }
-        }
-        // Trailing line without terminator.
-        if (start < diff.Length)
-        {
-            AppendIfDiffering(sb, diff, start, diff.Length);
-        }
-        return sb.ToString();
+        var expectedValues = ValuesOf(pattern, expected);
+        var actualValues = ValuesOf(pattern, actual);
+        return expectedValues.Count == actualValues.Count
+            ? 2 * expectedValues.Zip(actualValues).Count(static pair => !string.Equals(pair.First, pair.Second, StringComparison.Ordinal))
+            : CountMissing(expectedValues, actualValues) + CountMissing(actualValues, expectedValues);
     }
 
-    private static void AppendIfDiffering(StringBuilder sb, string diff, int start, int end)
+    /// <summary>Returns the values of a pattern in a text, in their order.</summary>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="text">The text.</param>
+    /// <returns>The values.</returns>
+    private static List<string> ValuesOf(Regex pattern, string text)
     {
-        if (end <= start)
-            return;
-        var first = diff[start];
-        if (first is not ('+' or '-'))
-            return;
-        // Strip a possible \r before \n (when the input uses CRLF line endings).
-        var contentEnd = end;
-        if (contentEnd > start && diff[contentEnd - 1] is '\r')
-            contentEnd--;
-        // Skip the marker char itself; append the rest.
-        if (contentEnd > start + 1)
-        {
-            sb.Append(diff, start + 1, contentEnd - start - 1);
-        }
-        sb.Append('\n');
+        var values = new List<string>();
+        foreach (var match in pattern.EnumerateMatches(text))
+            values.Add(text.Substring(match.Index, match.Length));
+
+        return values;
     }
 
-    private static int CountMatches(Regex pattern, string content)
+    /// <summary>Counts the values that are not among those of the other text.</summary>
+    /// <param name="values">The values.</param>
+    /// <param name="others">The other text's values.</param>
+    /// <returns>The count.</returns>
+    private static int CountMissing(List<string> values, List<string> others)
     {
-        var count = 0;
-        var match = pattern.Match(content);
-        while (match.Success)
-        {
-            count++;
-            match = match.NextMatch();
-        }
-        return count;
+        var known = others.ToHashSet(StringComparer.Ordinal);
+        return values.Count(value => !known.Contains(value));
     }
 }
