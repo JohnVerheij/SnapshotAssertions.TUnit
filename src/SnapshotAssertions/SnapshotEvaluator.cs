@@ -21,7 +21,8 @@ namespace SnapshotAssertions;
 /// the returned <see cref="SnapshotResult"/> into their framework's pass/fail vocabulary.
 /// <para>
 /// A match deletes an actual file that was written before this process started. A later one stays, as the message of a failed
-/// comparison can point to it, unless another process writes it in the same instant in which this one writes or deletes it.
+/// comparison can point to it. The write time of the file tells the two apart, so one that another process writes at about the
+/// same moment as this one starts, writes or deletes can still go.
 /// </para>
 /// </remarks>
 public static class SnapshotEvaluator

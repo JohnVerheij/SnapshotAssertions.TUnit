@@ -56,7 +56,7 @@ internal static class AtomicFile
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is replaced.</returns>
     internal static Task WriteNewAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
-        => WriteNewAsync(path, bytes, MoveOver, cancellationToken);
+        => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveOver).RunAsync, cancellationToken);
 
     /// <summary>As <see cref="WriteNewAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>, and says which write time the
     /// file got.</summary>
