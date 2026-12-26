@@ -13,11 +13,11 @@ namespace SnapshotAssertions;
 /// scrubbers. Pure: no IO.
 /// </summary>
 /// <remarks>
-/// <para>Of the values of a pattern on the lines that differ, those count that the other side does not have, not on a
-/// matching line either, each occurrence. When the actual side has no such value, and both sides have as many values, they are
-/// compared in their order: those that differ from the one in the same place count, so two elapsed times that swapped places
-/// do. A GUID that did not change itself therefore does not count, not even on a line that differs, as long as those lines
-/// have the same GUIDs in the same order.</para>
+/// <para>A pattern whose values are the same on both sides, in the same order, has no hits, so a GUID that did not change
+/// itself does not count, not even on a line that differs or moved. Otherwise the values count that the other side does not
+/// have, each occurrence: one that the other side has in another place is left out. When the actual side has no new value, and
+/// both sides have as many, those on the lines that differ are compared in their order: the ones that differ from the one in
+/// the same place count, so two elapsed times that swapped places do.</para>
 /// <para>The result list is sorted by <see cref="DiffSuggestion.Count"/> descending,
 /// stable secondary ordering by pattern declaration order. Patterns with zero hits are
 /// omitted. Callers that want to cap the suggestion list at a maximum count (e.g. the
@@ -43,22 +43,24 @@ public static class DiffSuggestionAnalyzer
     {
         ArgumentNullException.ThrowIfNull(diff);
 
-        var sides = new Sides(new(), new(), new(), AreWholeTexts: false);
+        var (expected, actual, expectedChanged, actualChanged) = (new StringBuilder(), new StringBuilder(), new StringBuilder(), new StringBuilder());
         foreach (var range in diff.AsSpan().Split('\n'))
         {
             // Only at the line breaks of the renderer: a form feed, for one, is part of a line there.
             var line = diff.AsSpan()[range].TrimEnd('\r');
             if (line.IsEmpty)
                 continue;
+            if (line[0] is '-' or ' ')
+                AppendLine(expected, line[1..]);
+            if (line[0] is '+' or ' ')
+                AppendLine(actual, line[1..]);
             if (line[0] is '-')
-                AppendLine(sides.Expected, line[1..]);
-            else if (line[0] is '+')
-                AppendLine(sides.Actual, line[1..]);
-            else if (line[0] is ' ')
-                AppendLine(sides.Matching, line[1..]);
+                AppendLine(expectedChanged, line[1..]);
+            if (line[0] is '+')
+                AppendLine(actualChanged, line[1..]);
         }
 
-        return Suggest(sides);
+        return Suggest(new Sides(expected.ToString(), actual.ToString(), expectedChanged.ToString(), actualChanged.ToString(), AreWholeTexts: false));
     }
 
     /// <summary>Scans two whole texts for the values of the five patterns that differ. The lines are compared as
@@ -71,22 +73,18 @@ public static class DiffSuggestionAnalyzer
     {
         var expectedLines = LineDiffRenderer.SplitLines(expected);
         var actualLines = LineDiffRenderer.SplitLines(actual);
-        var sides = new Sides(new(), new(), new(), AreWholeTexts: true);
+        var (expectedChanged, actualChanged) = (new StringBuilder(), new StringBuilder());
         for (var i = 0; i < Math.Max(expectedLines.Length, actualLines.Length); i++)
         {
             if (LineDiffRenderer.LinesMatch(expectedLines, actualLines, i))
-            {
-                AppendLine(sides.Matching, expectedLines[i]);
                 continue;
-            }
-
             if (i < expectedLines.Length)
-                AppendLine(sides.Expected, expectedLines[i]);
+                AppendLine(expectedChanged, expectedLines[i]);
             if (i < actualLines.Length)
-                AppendLine(sides.Actual, actualLines[i]);
+                AppendLine(actualChanged, actualLines[i]);
         }
 
-        return Suggest(sides);
+        return Suggest(new Sides(expected, actual, expectedChanged.ToString(), actualChanged.ToString(), AreWholeTexts: true));
     }
 
     /// <summary>Adds a line and a line break: no value of a pattern goes over one.</summary>
@@ -117,13 +115,12 @@ public static class DiffSuggestionAnalyzer
 
     private static List<(DiffSuggestion Suggestion, int Order)> CollectMatchingCandidates(Sides sides)
     {
-        var (expected, actual, matching) = (sides.Expected.ToString(), sides.Actual.ToString(), sides.Matching.ToString());
         var candidates = GetCandidates();
         var results = new List<(DiffSuggestion, int)>(candidates.Length);
         for (var i = 0; i < candidates.Length; i++)
         {
             var (name, regex, recommendation) = candidates[i];
-            var count = CountDiffering(ValuesOf(regex, expected), ValuesOf(regex, actual), ValuesOf(regex, matching), sides.AreWholeTexts);
+            var count = CountDiffering(regex, sides);
             if (count > 0)
             {
                 results.Add((new DiffSuggestion(name, count, recommendation), i));
@@ -152,20 +149,27 @@ public static class DiffSuggestionAnalyzer
     }
 
     /// <summary>Counts the values of a pattern that differ between the two sides: those that the other side does not have, or,
-    /// when the actual side has none of those and both sides have as many values, those that differ in the same place.</summary>
-    /// <param name="expected">Those on the lines that only the expected side has.</param>
-    /// <param name="actual">Those on the lines that only the actual side has.</param>
-    /// <param name="matching">Those on the lines that both have.</param>
-    /// <param name="needsActual">Whether the values that only the expected side has need a new one on the actual side to
-    /// count.</param>
+    /// when the actual side has none of those and both sides have as many values, those on the lines that differ that are not
+    /// the same in the same place.</summary>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="sides">The two sides.</param>
     /// <returns>The count, of both sides together.</returns>
-    private static int CountDiffering(List<string> expected, List<string> actual, List<string> matching, bool needsActual)
+    private static int CountDiffering(Regex pattern, Sides sides)
     {
-        var added = CountMissing(actual, [.. expected, .. matching]);
-        if (added is 0 && expected.Count == actual.Count)
-            return 2 * expected.Zip(actual).Count(static pair => !string.Equals(pair.First, pair.Second, StringComparison.Ordinal));
+        var expected = ValuesOf(pattern, sides.Expected);
+        var actual = ValuesOf(pattern, sides.Actual);
+        if (expected.SequenceEqual(actual, StringComparer.Ordinal))
+            return 0;
 
-        return added is 0 && needsActual ? 0 : added + CountMissing(expected, [.. actual, .. matching]);
+        var added = CountMissing(actual, expected);
+        if (added is 0 && expected.Count == actual.Count)
+        {
+            return 2 * ValuesOf(pattern, sides.ExpectedChanged).Zip(ValuesOf(pattern, sides.ActualChanged))
+                .Count(static pair => !string.Equals(pair.First, pair.Second, StringComparison.Ordinal));
+        }
+
+        // In whole texts a value that only the expected one has is no reason for a scrubber, which changes the actual one.
+        return added is 0 && sides.AreWholeTexts ? 0 : added + CountMissing(expected, actual);
     }
 
     /// <summary>Returns the values of a pattern in a text, in their order.</summary>
@@ -185,16 +189,17 @@ public static class DiffSuggestionAnalyzer
     /// <param name="values">The values.</param>
     /// <param name="others">The other side's values.</param>
     /// <returns>The count.</returns>
-    private static int CountMissing(List<string> values, string[] others)
+    private static int CountMissing(List<string> values, List<string> others)
     {
         var known = others.ToHashSet(StringComparer.Ordinal);
         return values.Count(value => !known.Contains(value));
     }
 
-    /// <summary>The lines of a comparison.</summary>
-    /// <param name="Expected">Those that only the expected side has.</param>
-    /// <param name="Actual">Those that only the actual side has.</param>
-    /// <param name="Matching">Those that both have.</param>
-    /// <param name="AreWholeTexts">Whether they are all lines of both texts, and not those a diff shows.</param>
-    private sealed record Sides(StringBuilder Expected, StringBuilder Actual, StringBuilder Matching, bool AreWholeTexts);
+    /// <summary>The two sides of a comparison.</summary>
+    /// <param name="Expected">The expected text, or the lines of it that a diff shows.</param>
+    /// <param name="Actual">The actual text, or the lines of it that a diff shows.</param>
+    /// <param name="ExpectedChanged">The lines that only the expected side has.</param>
+    /// <param name="ActualChanged">The lines that only the actual side has.</param>
+    /// <param name="AreWholeTexts">Whether the first two are whole texts, and not the lines of a diff.</param>
+    private sealed record Sides(string Expected, string Actual, string ExpectedChanged, string ActualChanged, bool AreWholeTexts);
 }

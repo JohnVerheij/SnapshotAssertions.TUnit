@@ -402,7 +402,8 @@ public async Task Wire_frame_keeps_its_crlf_line_endings()
 ```
 
 Under `Ordinal` a mismatch in line endings alone shows no line with a `-` or a `+` and ends with a hint that names each
-side's endings (`expected: LF, actual: CRLF`). The hint is there too when lines differ besides the line endings.
+side's endings (`expected: LF, actual: CRLF`). When lines differ as well, the hint is there if the texts use other kinds of
+endings, or if a line that is the same in both has another one.
 `NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode` property; the enum's own default value,
 `default(SnapshotLineEndingMode)`, is still `Ordinal`.
 
@@ -1347,7 +1348,7 @@ The composed bundle shares a single `SnapshotScrubberState`, so recurring values
 
 **Smart-diff suggestions in failure messages (v0.4.0):**
 
-When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count: a GUID that is on a changed line but did not change itself brings no suggestion, as long as the changed lines have the same GUIDs in the same order on both sides. Neither does a value that only the expected text still has, as a scrubber changes the actual text *(v0.12.0+)*:
+When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count *(v0.12.0+)*. A pattern brings a suggestion when the actual text has a value of it that the expected text does not have, or when values changed places, such as two elapsed times. It brings none when both texts have the same values in the same order, as when only the text around a GUID changed or its line moved, nor for a value that only the expected text still has, as a scrubber changes the actual text. Next to a new value, one that the other text has somewhere else is not in the number:
 
 ```text
 Snapshot did not match the baseline.

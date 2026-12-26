@@ -32,7 +32,8 @@ public static class LineDiffRenderer
     private const int ContextLines = 3;
 
     /// <summary>Renders a line-by-line diff between <paramref name="expected"/> and <paramref name="actual"/>. A final line
-    /// break that both have is not shown as an empty last line.</summary>
+    /// break that both have is not shown as an empty last line. When the line endings differ, a last line says so and names
+    /// those of each side, as the lines do not show them.</summary>
     /// <param name="expected">The expected baseline content.</param>
     /// <param name="actual">The actual content produced by the test.</param>
     /// <returns>A multi-line diff string, with each line prefixed by <c> </c> (context),
@@ -55,8 +56,9 @@ public static class LineDiffRenderer
         }
 
         var linesDiffer = WriteLines(writer, expectedLines, actualLines, firstLine: 1);
-        if (!string.Equals(expected, actual, StringComparison.Ordinal))
-            EmitLineEndingHint(writer, expected, actual, linesDiffer);
+        var (expectedEndings, actualEndings) = (LineEndingsOf(expected), LineEndingsOf(actual));
+        if (EndingsDiffer(expectedEndings, actualEndings, i => LinesMatch(expectedLines, actualLines, i)))
+            EmitLineEndingHint(writer, expectedEndings, actualEndings, linesDiffer);
 
         return writer.ToString();
     }
@@ -196,35 +198,31 @@ public static class LineDiffRenderer
     /// <summary>Writes what the diff cannot show, as its lines have no line endings: that those are the only difference, or
     /// that they differ besides the lines. It names the endings of each side.</summary>
     /// <param name="writer">The destination.</param>
-    /// <param name="expected">The expected text.</param>
-    /// <param name="actual">The actual text, which is another one.</param>
-    /// <param name="linesDiffer">Whether a line differs. When none does, the line endings do.</param>
+    /// <param name="expected">The endings of the expected text.</param>
+    /// <param name="actual">The endings of the actual text, which are other ones.</param>
+    /// <param name="linesDiffer">Whether a line differs too.</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "TextWriter writes are dispatched against an in-memory StringWriter; no IO occurs and making the helper async would propagate Task-returning signatures with no benefit.")]
-    private static void EmitLineEndingHint(TextWriter writer, string expected, string actual, bool linesDiffer)
+    private static void EmitLineEndingHint(TextWriter writer, List<string> expected, List<string> actual, bool linesDiffer)
     {
-        var expectedEndings = LineEndingsOf(expected);
-        var actualEndings = LineEndingsOf(actual);
-        if (linesDiffer && !EndingsDiffer(expectedEndings, actualEndings))
-            return;
-
         writer.Write(linesDiffer
             ? "(the line endings differ too, which the line view does not show. expected: "
             : "(no per-line differences: the content differs only in line endings, which the line view does not show. expected: ");
-        writer.Write(Describe(expectedEndings));
+        writer.Write(Describe(expected));
         writer.Write(", actual: ");
-        writer.Write(Describe(actualEndings));
+        writer.Write(Describe(actual));
         writer.WriteLine(". A snapshot compares them only under LineEndingMode = Ordinal: leave LineEndingMode at its default (NormalizeToLF) to ignore them, or enforce one ending with a .gitattributes 'eol=lf' rule.)");
     }
 
-    /// <summary>Whether the line endings of two texts differ: in their kinds, or on a line that both have. A text of one line
-    /// without an ending has none to compare.</summary>
+    /// <summary>Whether the line endings of two texts differ: in their kinds, or on a line that both have in the same place. A
+    /// text of one line without an ending has none to compare.</summary>
     /// <param name="expected">The endings of the expected text.</param>
     /// <param name="actual">The endings of the actual text.</param>
+    /// <param name="isTheSameLine">Whether both texts have the same line in a place, by its index.</param>
     /// <returns>Whether they do.</returns>
-    private static bool EndingsDiffer(List<string> expected, List<string> actual)
+    private static bool EndingsDiffer(List<string> expected, List<string> actual, Func<int, bool> isTheSameLine)
         => expected.Count > 0 && actual.Count > 0
             && (!string.Equals(Describe(expected), Describe(actual), StringComparison.Ordinal)
-                || expected.Zip(actual).Any(static pair => !string.Equals(pair.First, pair.Second, StringComparison.Ordinal)));
+                || Enumerable.Range(0, Math.Min(expected.Count, actual.Count)).Any(i => !string.Equals(expected[i], actual[i], StringComparison.Ordinal) && isTheSameLine(i)));
 
     /// <summary>Names the line endings of a text.</summary>
     /// <param name="endings">The ending of each line; at least one.</param>

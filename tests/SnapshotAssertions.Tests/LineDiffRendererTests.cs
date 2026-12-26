@@ -93,13 +93,15 @@ internal sealed class LineDiffRendererTests
         await Assert.That(diff).Contains($"(the line endings differ too, which the line view does not show. {endings}. A snapshot compares them only under LineEndingMode = Ordinal: ");
     }
 
-    /// <summary>No hint about line endings when they are the same, or when one side has none.</summary>
+    /// <summary>No hint about line endings when they are the same, when one side has none, or when a line is added to a text
+    /// with more than one ending: each line that stays has its own.</summary>
     /// <param name="expected">The expected text.</param>
     /// <param name="actual">The actual text.</param>
     /// <param name="cancellationToken">The test's token.</param>
     [Test]
     [Arguments("a\r\nb\r\n", "a\r\nc\r\n")]
     [Arguments("a\r\nb\n", "a\r\nc\nd\n")]
+    [Arguments("GET / HTTP/1.1\r\nHost: x\r\n\r\n{\n}\n", "GET / HTTP/1.1\r\nHost: x\r\nAccept: y\r\n\r\n{\n}\n")]
     [Arguments("a\nb", "a")]
     [Arguments("a", "a\nb")]
     [Arguments("a", "b")]

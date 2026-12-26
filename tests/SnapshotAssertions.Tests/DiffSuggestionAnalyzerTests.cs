@@ -95,6 +95,7 @@ internal sealed class DiffSuggestionAnalyzerTests
     [Arguments("a=11111111-2222-3333-4444-555555555555\nb=11111111-2222-3333-4444-555555555555\nc=22222222-2222-3333-4444-555555555555\n", "a=11111111-2222-3333-4444-555555555555\nb=22222222-2222-3333-4444-555555555555\nc=22222222-2222-3333-4444-555555555555\n", "GUID", 2)]
     [Arguments("start\nfixed 5 ms\nremoved 7 ms\n", "added 9 ms\nfixed 5 ms\nend\n", "elapsed-ms value", 2)]
     [Arguments("fixed 5 ms\nend\n", "fixed 5 ms\nadded 5 ms, 9 ms\n", "elapsed-ms value", 1)]
+    [Arguments("fixed 5 ms\nremoved 5 ms, 7 ms\n", "fixed 5 ms\nadded 9 ms\n", "elapsed-ms value", 2)]
     [Arguments("took 5 ms\nwaited 7 ms\nend\n", "took 5 ms\nwaited 8 ms\n", "elapsed-ms value", 2)]
     public async Task Compare_ChangedToAValueFromElsewhere_Counts(string expected, string actual, string pattern, int count, CancellationToken ct)
     {
@@ -106,14 +107,21 @@ internal sealed class DiffSuggestionAnalyzerTests
         await Assert.That(suggestion.Count).IsEqualTo(count);
     }
 
-    /// <summary>The values of a line that moved did not change, as long as they keep their order.</summary>
+    /// <summary>The values of a line that moved did not change, as long as they keep their order: also when one of the moved
+    /// lines meets an equal one in its new place, and when values go to another line around a line that stays.</summary>
+    /// <param name="expected">The expected text.</param>
+    /// <param name="actual">The actual text.</param>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Compare_MovedLine_NotSurfaced(CancellationToken ct)
+    [Arguments("a: 5 ms\nb\nc\n", "c\nb\na: 5 ms\n")]
+    [Arguments("first\nsecond\nopen 5 ms\nopen 7 ms\nopen 5 ms\n", "open 5 ms\nopen 7 ms\nopen 5 ms\n")]
+    [Arguments("open 5 ms\nopen 7 ms\nopen 5 ms\n", "first\nsecond\nopen 5 ms\nopen 7 ms\nopen 5 ms\n")]
+    [Arguments("a: 5 ms\nb: 7 ms\nc\n", "a\nb: 7 ms\nc: 5 ms\n")]
+    public async Task Compare_MovedLine_NotSurfaced(string expected, string actual, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
-        await Assert.That(DiffSuggestionAnalyzer.Compare("a: 5 ms\nb\nc\n", "c\nb\na: 5 ms\n")).IsEmpty();
+        await Assert.That(DiffSuggestionAnalyzer.Compare(expected, actual)).IsEmpty();
     }
 
     /// <summary>A pattern without a new value in the actual text gets no suggestion: the scrubber for it has nothing to
@@ -314,7 +322,7 @@ internal sealed class DiffSuggestionAnalyzerTests
     {
         ct.ThrowIfCancellationRequested();
         // A diff that starts with a bare newline produces an empty-range call into
-        // AppendIfDiffering (start == end at i == 0). Pins the early-return on the
+        // the loop over the lines (start == end at i == 0). Pins the early-return on the
         // empty-range guard.
         var diff = "\n-id=11111111-2222-3333-4444-555555555555\n";
         var result = DiffSuggestionAnalyzer.Analyze(diff);
