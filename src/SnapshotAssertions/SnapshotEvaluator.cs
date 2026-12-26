@@ -131,7 +131,11 @@ public static class SnapshotEvaluator
         // how Verify scrubs before writing its .received file.
         var normalizedActual = SnapshotComparer.NormalizeForWrite(actualContent, options);
 
-        if (!File.Exists(expectedPath))
+        var expectedContent = await FileLookup.FindAsync(
+            async () => File.Exists(expectedPath) ? await BaselineReader.ReadAsync(expectedPath, options.BomHandling, cancellationToken).ConfigureAwait(false) : null,
+            acceptMode ? 1 : FileLookup.Looks,
+            cancellationToken).ConfigureAwait(false);
+        if (expectedContent is null)
         {
             if (acceptMode)
                 return await AcceptAsync(expectedPath, actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
@@ -139,8 +143,6 @@ public static class SnapshotEvaluator
             await WriteActualAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
             return SnapshotResult.NoBaseline(expectedPath, actualPath);
         }
-
-        var expectedContent = await BaselineReader.ReadAsync(expectedPath, options.BomHandling, cancellationToken).ConfigureAwait(false);
 
         if (SnapshotComparer.AreEqual(actualContent, expectedContent, options))
         {

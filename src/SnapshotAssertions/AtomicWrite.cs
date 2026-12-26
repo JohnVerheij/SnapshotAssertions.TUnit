@@ -52,6 +52,9 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
     /// <summary>Whether the file was there at an earlier start.</summary>
     private bool _existed;
 
+    /// <summary>Whether the write is refused when there is no file.</summary>
+    private bool MustExist => _existed || replacing is not null;
+
     /// <summary>Writes the file.</summary>
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is replaced.</returns>
@@ -125,6 +128,8 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
     private async Task<bool> TryReplaceOnWindowsAsync(string temporaryPath, CancellationToken cancellationToken)
     {
         var access = new WindowsReplacementAccess(path, temporaryPath, keepAccess);
+        if (!access.FileExists && MustExist)
+            access = await FileLookup.FindAsync(() => Task.FromResult(AccessWhenThere(temporaryPath)), FileLookup.Looks, cancellationToken).ConfigureAwait(false) ?? access;
         ThrowIfGone(access.FileExists);
 
         var stream = access.Create();
@@ -145,6 +150,13 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
                 && await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged(stream)), cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>Reads the access rules of the file on Windows when it is there.</summary>
+    /// <param name="temporaryPath">The temporary file.</param>
+    /// <returns>The rules, or <see langword="null"/> without a file.</returns>
+    [SupportedOSPlatform("windows")]
+    private WindowsReplacementAccess? AccessWhenThere(string temporaryPath)
+        => new WindowsReplacementAccess(path, temporaryPath, keepAccess) is { FileExists: true } access ? access : null;
 
     /// <summary>Runs an attempt to replace the file, and deletes its temporary file unless that replaced the file.</summary>
     /// <param name="temporaryPath">The temporary file.</param>
@@ -261,7 +273,7 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
     /// <exception cref="IOException">The file is gone.</exception>
     private void ThrowIfGone(bool exists)
     {
-        if (!exists && (_existed || replacing is not null))
+        if (!exists && MustExist)
             throw Changed();
         _existed = exists;
     }

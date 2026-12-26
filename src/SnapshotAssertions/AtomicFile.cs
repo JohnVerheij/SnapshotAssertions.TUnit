@@ -7,7 +7,8 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// Writes a file so that a reader never sees it half written: a temporary file is moved over it, which publishes the old or
-/// the new content, never a mix (<see cref="AtomicWrite"/>). Parallel writers of one file (the test processes of two target
+/// the new content, never a mix (<see cref="AtomicWrite"/>); on Windows a reader can find no file for an instant
+/// (<see cref="FileLookup"/>). Parallel writers of one file (the test processes of two target
 /// frameworks) can meet a transient sharing failure on Windows, which the move rides out by trying again; the last writer
 /// wins.
 /// </summary>

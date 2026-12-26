@@ -70,18 +70,18 @@ internal static class InlineSnapshotRewriter
     /// <returns>A matched or accepted result.</returns>
     /// <exception cref="InvalidOperationException">The call cannot be rewritten.</exception>
     /// <exception cref="IOException">The source file is a symbolic link, or cannot be read or replaced.</exception>
-    internal static Task<InlineSnapshotResult> AcceptAsync(
+    internal static async Task<InlineSnapshotResult> AcceptAsync(
         InlineSnapshotSite site, string value, SnapshotOptions options, bool matched, string baseDirectory, CancellationToken cancellationToken)
     {
         if (ReachedBefore(site, value, options, matched) is { } earlier)
-            return Task.FromResult(earlier);
+            return earlier;
 
-        var fullPath = Writable(site, baseDirectory, refuse: !matched);
+        var fullPath = await WritableAsync(site, baseDirectory, refuse: !matched, cancellationToken).ConfigureAwait(false);
         if (fullPath is null)
-            return Task.FromResult(Remember(site, value, InlineSnapshotResult.Matched(site)));
+            return Remember(site, value, InlineSnapshotResult.Matched(site));
 
-        return ExclusiveFileGate.RunAsync(
-            fullPath, file => RewriteAsync(site, value, options, matched, file, cancellationToken), cancellationToken);
+        return await ExclusiveFileGate.RunAsync(
+            fullPath, file => RewriteAsync(site, value, options, matched, file, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Returns the result for a call this process reached before with an equal value; refuses a second
@@ -120,14 +120,18 @@ internal static class InlineSnapshotRewriter
     /// <param name="baseDirectory">The folder to search up from for a mapped source path.</param>
     /// <param name="refuse">Whether a call that cannot be rewritten is refused; otherwise (a matching value) it is not
     /// checked.</param>
+    /// <param name="cancellationToken">A token to cancel the search for the source file.</param>
     /// <returns>The full path of the source file, or <see langword="null"/> when a matching value cannot be
     /// checked.</returns>
     /// <exception cref="InvalidOperationException">The call cannot be rewritten.</exception>
     /// <exception cref="IOException">The source file is a symbolic link.</exception>
-    private static string? Writable(InlineSnapshotSite site, string baseDirectory, bool refuse)
+    private static async Task<string?> WritableAsync(InlineSnapshotSite site, string baseDirectory, bool refuse, CancellationToken cancellationToken)
     {
         var problem = Unwritable(site);
-        var fullPath = problem is null ? SourcePathResolver.Resolve(site.FilePath, baseDirectory) : null;
+        var looks = refuse ? FileLookup.Looks : 1;
+        var fullPath = problem is null
+            ? await FileLookup.FindAsync(() => Task.FromResult(SourcePathResolver.Resolve(site.FilePath, baseDirectory)), looks, cancellationToken).ConfigureAwait(false)
+            : null;
         if (problem is null && fullPath is null)
             problem = Format("Accept mode cannot find the source file '{0}' of the inline snapshot at line {1}. A path that starts with /_/ comes from a build that maps source paths (ContinuousIntegrationBuild or PathMap) and was not found under the test binary's folders; accept needs a build of the sources on this machine.", MessageText.EscapeLineBreaks(site.FilePath), site.LineNumber);
 
