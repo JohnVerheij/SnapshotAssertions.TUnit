@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.12.0] - 2026-12-26: inline snapshots, line endings ignored by default, shorter diffs
 
-This section describes the whole change since 0.11.0. Compared with 0.12.0-preview.1, the diff leaves out matching lines, the scrubber suggestions count only values that differ (and an inline snapshot without an expected value gets none), a failing inline snapshot says when its source file changed after the build, and the TUnit minimum went from 1.95.9 to 1.95.10.
+This section describes the whole change since 0.11.0. Compared with 0.12.0-preview.1, the diff leaves out matching lines, the line-ending hint also comes when lines differ too, the scrubber suggestions count only values that differ (and an inline snapshot without an expected value gets none), a failing inline snapshot says when its source file changed after the build, and the TUnit minimum went from 1.95.9 to 1.95.10.
 
 ### Added
 
