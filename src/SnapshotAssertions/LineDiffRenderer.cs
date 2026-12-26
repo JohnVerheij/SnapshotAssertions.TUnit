@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace SnapshotAssertions;
@@ -201,53 +202,51 @@ public static class LineDiffRenderer
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0045:Do not use blocking calls in a sync method (need to make calling method async)", Justification = "TextWriter writes are dispatched against an in-memory StringWriter; no IO occurs and making the helper async would propagate Task-returning signatures with no benefit.")]
     private static void EmitLineEndingHint(TextWriter writer, string expected, string actual, bool linesDiffer)
     {
-        var expectedEndings = DescribeLineEndings(expected);
-        var actualEndings = DescribeLineEndings(actual);
-        if (linesDiffer && (expectedEndings.Length is 0 || actualEndings.Length is 0 || string.Equals(expectedEndings, actualEndings, StringComparison.Ordinal)))
+        var expectedEndings = LineEndingsOf(expected);
+        var actualEndings = LineEndingsOf(actual);
+        if (linesDiffer && !EndingsDiffer(expectedEndings, actualEndings))
             return;
 
         writer.Write(linesDiffer
             ? "(the line endings differ too, which the line view does not show. expected: "
             : "(no per-line differences: the content differs only in line endings, which the line view does not show. expected: ");
-        writer.Write(expectedEndings);
+        writer.Write(Describe(expectedEndings));
         writer.Write(", actual: ");
-        writer.Write(actualEndings);
+        writer.Write(Describe(actualEndings));
         writer.WriteLine(". A snapshot compares them only under LineEndingMode = Ordinal: leave LineEndingMode at its default (NormalizeToLF) to ignore them, or enforce one ending with a .gitattributes 'eol=lf' rule.)");
     }
 
+    /// <summary>Whether the line endings of two texts differ: in their kinds, or on a line that both have. A text of one line
+    /// without an ending has none to compare.</summary>
+    /// <param name="expected">The endings of the expected text.</param>
+    /// <param name="actual">The endings of the actual text.</param>
+    /// <returns>Whether they do.</returns>
+    private static bool EndingsDiffer(List<string> expected, List<string> actual)
+        => expected.Count > 0 && actual.Count > 0
+            && (!string.Equals(Describe(expected), Describe(actual), StringComparison.Ordinal)
+                || expected.Zip(actual).Any(static pair => !string.Equals(pair.First, pair.Second, StringComparison.Ordinal)));
+
     /// <summary>Names the line endings of a text.</summary>
+    /// <param name="endings">The ending of each line; at least one.</param>
+    /// <returns>The name.</returns>
+    private static string Describe(List<string> endings)
+        => endings.TrueForAll(ending => string.Equals(ending, endings[0], StringComparison.Ordinal)) ? endings[0] : "mixed line endings";
+
+    /// <summary>Returns the ending of each line of a text that has one. A CR and an LF after it are one ending.</summary>
     /// <param name="content">The text.</param>
-    /// <returns>The name, or an empty text for one line without an ending.</returns>
-    private static string DescribeLineEndings(string content)
+    /// <returns>The endings: <c>CRLF</c>, <c>LF</c> or <c>CR</c>.</returns>
+    private static List<string> LineEndingsOf(string content)
     {
-        var (lf, cr) = FindBareLineEndings(content);
-        var kinds = new List<string>(3);
-        if (content.Contains("\r\n", StringComparison.Ordinal))
-            kinds.Add("CRLF");
-        if (lf)
-            kinds.Add("LF");
-        if (cr)
-            kinds.Add("CR");
-
-        return kinds.Count > 1 ? "mixed line endings" : string.Concat(kinds);
-    }
-
-    // A bare LF is one not preceded by CR; a bare CR is one not followed by LF. CRLF pairs count as
-    // neither here (the caller detects them separately), so the three kinds stay distinguishable.
-    private static (bool Lf, bool Cr) FindBareLineEndings(string content)
-    {
-        var lf = false;
-        var cr = false;
+        var endings = new List<string>();
         for (var i = 0; i < content.Length; i++)
         {
-            var c = content[i];
-            if (c is '\n' && (i is 0 || content[i - 1] is not '\r'))
-                lf = true;
-            else if (c is '\r' && (i + 1 >= content.Length || content[i + 1] is not '\n'))
-                cr = true;
+            if (content[i] is '\n')
+                endings.Add(i > 0 && content[i - 1] is '\r' ? "CRLF" : "LF");
+            else if (content[i] is '\r' && (i + 1 == content.Length || content[i + 1] is not '\n'))
+                endings.Add("CR");
         }
 
-        return (lf, cr);
+        return endings;
     }
 
     /// <summary>Splits a text at its line breaks: CRLF, LF and CR.</summary>

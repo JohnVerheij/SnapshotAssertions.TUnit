@@ -13,8 +13,8 @@ namespace SnapshotAssertions;
 /// </summary>
 internal static class InlineSourceFile
 {
-    /// <summary>The largest file that is read, 16 MiB. A source file is far smaller, and the test must report its failure
-    /// whatever is at the path now.</summary>
+    /// <summary>The largest file that is read, 16 MiB. A source file is far smaller, and a failing test should not read a huge
+    /// file that is at its path now.</summary>
     internal const int MaxLength = 16 * 1024 * 1024;
 
     /// <summary>Compares the file with the checksum the compiler recorded for it. A file that is not on this machine, cannot
@@ -24,7 +24,8 @@ internal static class InlineSourceFile
     /// <param name="baseDirectory">The folder to search up from for a mapped source path.</param>
     /// <param name="cancellationToken">A token to cancel the reads.</param>
     /// <returns><see langword="true"/> when the file is not the text the build compiled. Other line endings alone are no
-    /// change: the tests can run in another checkout than the build, with other Git settings.</returns>
+    /// change: the tests can run in another checkout than the build, with other Git settings. A file that was compiled with
+    /// mixed line endings is the exception: a checksum does not tell which lines had which ending.</returns>
     internal static async Task<bool> ChangedSinceBuildAsync(string recordedPath, string baseDirectory, CancellationToken cancellationToken)
     {
         if (SourcePathResolver.Resolve(recordedPath, baseDirectory) is not { } fullPath)

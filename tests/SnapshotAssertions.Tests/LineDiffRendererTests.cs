@@ -14,8 +14,8 @@ namespace SnapshotAssertions.Tests;
 [Timeout(5_000)]
 internal sealed class LineDiffRendererTests
 {
-    /// <summary>Identical inputs produce a diff with only context lines (no <c>-</c> or
-    /// <c>+</c> markers).</summary>
+    /// <summary>Identical inputs produce a diff with only the numbers of the lines, without a <c>-</c> or a
+    /// <c>+</c> line.</summary>
     [Test]
     public async Task IdenticalInputs_OnlyTheNumbersOfTheLines(CancellationToken cancellationToken)
     {
@@ -83,6 +83,7 @@ internal sealed class LineDiffRendererTests
     [Arguments("a\r\nb\r\n", "a\nc\n", "expected: CRLF, actual: LF")]
     [Arguments("a\nb\n", "a\rc\r", "expected: LF, actual: CR")]
     [Arguments("a\nb\r\n", "a\nc\n", "expected: mixed line endings, actual: LF")]
+    [Arguments("a\r\nb\nc\n", "a\nb\r\nX\n", "expected: mixed line endings, actual: mixed line endings")]
     [Arguments("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n", "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj\r\nk\r\n", "expected: LF, actual: CRLF")]
     public async Task LineEndingsBesidesLines_EmitHint(string expected, string actual, string endings, CancellationToken cancellationToken)
     {
@@ -98,6 +99,7 @@ internal sealed class LineDiffRendererTests
     /// <param name="cancellationToken">The test's token.</param>
     [Test]
     [Arguments("a\r\nb\r\n", "a\r\nc\r\n")]
+    [Arguments("a\r\nb\n", "a\r\nc\nd\n")]
     [Arguments("a\nb", "a")]
     [Arguments("a", "a\nb")]
     [Arguments("a", "b")]

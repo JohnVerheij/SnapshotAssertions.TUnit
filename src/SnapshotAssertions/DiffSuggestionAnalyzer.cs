@@ -13,11 +13,11 @@ namespace SnapshotAssertions;
 /// scrubbers. Pure: no IO.
 /// </summary>
 /// <remarks>
-/// <para>The values of a pattern on the lines that differ are compared in their order. When both sides have as many of
-/// them, those that differ from the one in the same place on the other side count, so two elapsed times that swapped places
-/// do. When one side has more than the other, the values that the other side does not have, not on a matching line either,
-/// count, each occurrence. So a GUID that did not change itself does not count, not even on a line that differs, as long as
-/// the values of the two sides are in the same order.</para>
+/// <para>Of the values of a pattern on the lines that differ, those count that the other side does not have, not on a
+/// matching line either, each occurrence. When the actual side has no such value, and both sides have as many values, they are
+/// compared in their order: those that differ from the one in the same place count, so two elapsed times that swapped places
+/// do. A GUID that did not change itself therefore does not count, not even on a line that differs, as long as those lines
+/// have the same GUIDs in the same order.</para>
 /// <para>The result list is sorted by <see cref="DiffSuggestion.Count"/> descending,
 /// stable secondary ordering by pattern declaration order. Patterns with zero hits are
 /// omitted. Callers that want to cap the suggestion list at a maximum count (e.g. the
@@ -33,7 +33,9 @@ public static class DiffSuggestionAnalyzer
     /// <param name="diff">A rendered diff string, typically the <see cref="SnapshotResult.Diff"/>
     /// property. A line that begins with <c>-</c> is on the expected side, one with <c>+</c> on the actual side, and one
     /// with a space (a matching line) on both; other lines are skipped. A line the diff leaves out is not seen, so a value
-    /// on it can count as one that the other side does not have. May be empty (yields an empty result list).</param>
+    /// on it can count as one that the other side does not have. A value that is only on the expected side counts too, where
+    /// the message of a mismatch, which has the whole texts, suggests nothing for it. May be empty (yields an empty result
+    /// list).</param>
     /// <returns>The list of suggestions, sorted by hit count descending. Empty if the diff is
     /// empty, has no differing lines, or no known pattern has a value that differs.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="diff"/> is <see langword="null"/>.</exception>
@@ -60,8 +62,8 @@ public static class DiffSuggestionAnalyzer
     }
 
     /// <summary>Scans two whole texts for the values of the five patterns that differ. The lines are compared as
-    /// <see cref="LineDiffRenderer"/> does. A pattern without a new value in the actual text gets no suggestion: a scrubber
-    /// changes that text only, and the comparison may already have the one for the pattern.</summary>
+    /// <see cref="LineDiffRenderer"/> does. A pattern with fewer or more values in the actual text, none of them new, gets no
+    /// suggestion: a scrubber changes that text only, and the comparison may already have the one for the pattern.</summary>
     /// <param name="expected">The expected text.</param>
     /// <param name="actual">The actual text.</param>
     /// <returns>The suggestions, sorted as <see cref="Analyze"/> says.</returns>
@@ -149,19 +151,20 @@ public static class DiffSuggestionAnalyzer
         return ordered;
     }
 
-    /// <summary>Counts the values of a pattern that differ between the two sides: in the same place when both have as many,
-    /// and otherwise those that the other side does not have.</summary>
+    /// <summary>Counts the values of a pattern that differ between the two sides: those that the other side does not have, or,
+    /// when the actual side has none of those and both sides have as many values, those that differ in the same place.</summary>
     /// <param name="expected">Those on the lines that only the expected side has.</param>
     /// <param name="actual">Those on the lines that only the actual side has.</param>
     /// <param name="matching">Those on the lines that both have.</param>
-    /// <param name="needsActual">Whether only a new value on the actual side makes the others count.</param>
+    /// <param name="needsActual">Whether the values that only the expected side has need a new one on the actual side to
+    /// count.</param>
     /// <returns>The count, of both sides together.</returns>
     private static int CountDiffering(List<string> expected, List<string> actual, List<string> matching, bool needsActual)
     {
-        if (expected.Count == actual.Count)
+        var added = CountMissing(actual, [.. expected, .. matching]);
+        if (added is 0 && expected.Count == actual.Count)
             return 2 * expected.Zip(actual).Count(static pair => !string.Equals(pair.First, pair.Second, StringComparison.Ordinal));
 
-        var added = CountMissing(actual, [.. expected, .. matching]);
         return added is 0 && needsActual ? 0 : added + CountMissing(expected, [.. actual, .. matching]);
     }
 

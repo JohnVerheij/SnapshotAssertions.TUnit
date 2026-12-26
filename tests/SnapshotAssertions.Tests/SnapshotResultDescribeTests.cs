@@ -259,8 +259,7 @@ internal sealed class SnapshotResultDescribeTests
         await Assert.That(description).Contains("Suggestion: 1 value that differs matches a known volatile pattern.");
     }
 
-    /// <summary>The fields of the suggestions take part in the equality of the record as their text, so that two results of the
-    /// same comparison are equal.</summary>
+    /// <summary>Two results of the same comparison are equal.</summary>
     [Test]
     public async Task Mismatched_SameDiff_Equal(CancellationToken ct)
     {

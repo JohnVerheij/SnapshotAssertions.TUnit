@@ -1347,7 +1347,7 @@ The composed bundle shares a single `SnapshotScrubberState`, so recurring values
 
 **Smart-diff suggestions in failure messages (v0.4.0):**
 
-When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count: a GUID that is on a changed line but did not change itself brings no suggestion, as long as the GUIDs are in the same order on both sides. Neither does a value that only the expected text still has, as a scrubber changes the actual text *(v0.12.0+)*:
+When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count: a GUID that is on a changed line but did not change itself brings no suggestion, as long as the changed lines have the same GUIDs in the same order on both sides. Neither does a value that only the expected text still has, as a scrubber changes the actual text *(v0.12.0+)*:
 
 ```text
 Snapshot did not match the baseline.

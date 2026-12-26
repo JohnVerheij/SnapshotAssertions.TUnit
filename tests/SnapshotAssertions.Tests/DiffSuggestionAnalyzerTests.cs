@@ -37,7 +37,7 @@ internal sealed class DiffSuggestionAnalyzerTests
     public async Task DiffWithOnlyContextLines_ReturnsEmptyList(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        // Lines without a leading +/- marker are context lines; the analyzer skips them.
+        // Lines without a leading +/- marker are on both sides, so no value on them differs.
         var diff = " unchanged line one\n unchanged line two\n";
         var result = DiffSuggestionAnalyzer.Analyze(diff);
         await Assert.That(result.Count).IsEqualTo(0);
@@ -91,6 +91,8 @@ internal sealed class DiffSuggestionAnalyzerTests
     [Arguments("load: 5 ms\nsave: 5 ms\nmax: 7 ms\n", "load: 7 ms\nsave: 5 ms\nmax: 7 ms\n", "elapsed-ms value", 2)]
     [Arguments("load: 0 ms\nsave: 1 ms\n", "load: 1 ms\nsave: 0 ms\n", "elapsed-ms value", 4)]
     [Arguments("first=11111111-2222-3333-4444-555555555555\nsecond=22222222-2222-3333-4444-555555555555\n", "first=22222222-2222-3333-4444-555555555555\nsecond=11111111-2222-3333-4444-555555555555\n", "GUID", 4)]
+    [Arguments("a=11111111-2222-3333-4444-555555555555\nb=22222222-2222-3333-4444-555555555555\nc=33333333-2222-3333-4444-555555555555\n", "a=44444444-2222-3333-4444-555555555555\nb=11111111-2222-3333-4444-555555555555\nc=22222222-2222-3333-4444-555555555555\n", "GUID", 2)]
+    [Arguments("a=11111111-2222-3333-4444-555555555555\nb=11111111-2222-3333-4444-555555555555\nc=22222222-2222-3333-4444-555555555555\n", "a=11111111-2222-3333-4444-555555555555\nb=22222222-2222-3333-4444-555555555555\nc=22222222-2222-3333-4444-555555555555\n", "GUID", 2)]
     [Arguments("start\nfixed 5 ms\nremoved 7 ms\n", "added 9 ms\nfixed 5 ms\nend\n", "elapsed-ms value", 2)]
     [Arguments("fixed 5 ms\nend\n", "fixed 5 ms\nadded 5 ms, 9 ms\n", "elapsed-ms value", 1)]
     [Arguments("took 5 ms\nwaited 7 ms\nend\n", "took 5 ms\nwaited 8 ms\n", "elapsed-ms value", 2)]
