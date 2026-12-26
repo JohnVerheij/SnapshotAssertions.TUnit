@@ -21,9 +21,9 @@ internal static class AtomicFile
     /// other.</summary>
     private const int MostFailuresInARow = 3;
 
-    /// <summary>One turn per file (full path, case-insensitive). Two paths that lead to one file through a link have two,
-    /// and then try again as two processes do.</summary>
-    private static readonly ConcurrentDictionary<string, Turn> Turns = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>One turn per full path. Two paths that lead to one file (through a link, or in another case on Windows and
+    /// macOS) have two, and then try again as two processes do.</summary>
+    private static readonly ConcurrentDictionary<string, Turn> Turns = new(StringComparer.Ordinal);
 
     /// <summary>Moves a file, the first path, over another one or to the path of a new one, the second.</summary>
     private static readonly Action<string, string> MoveOver = static (source, target) => File.Move(source, target, overwrite: true);
@@ -58,18 +58,27 @@ internal static class AtomicFile
     internal static Task WriteNewAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveOver).RunAsync, cancellationToken);
 
-    /// <summary>Deletes a file when it is there, trying again while it is in use. A file that another evaluation writes in its
-    /// place meanwhile stays: the failure message of that test points to it.</summary>
+    /// <summary>Deletes a file when it is there, trying again while it is in use. It does not wait for its turn: when another
+    /// change of the file in this process has it, that change decides what stays. A delete that waited could remove what a
+    /// failing test wrote meanwhile, and the message of that test points to it.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="cancellationToken">A token to cancel the delete.</param>
-    /// <returns>A task that completes when the file that was there is gone.</returns>
-    internal static Task DeleteIfExistsAsync(string path, CancellationToken cancellationToken)
+    /// <returns>A task that completes when the file is gone, or left to another change.</returns>
+    internal static async Task DeleteIfExistsAsync(string path, CancellationToken cancellationToken)
     {
-        var file = new FileInfo(path);
-        if (!file.Exists)
-            return Task.CompletedTask;
-        var written = file.LastWriteTimeUtc;
-        return InTurnAsync(path, token => SnapshotEvaluator.RetryTransientAsync(() => DeleteUnchanged(path, written), path, token), cancellationToken);
+        if (!File.Exists(path))
+            return;
+        var turn = TurnOf(path);
+        if (!await turn.WaitAsync(TimeSpan.Zero, cancellationToken).ConfigureAwait(false))
+            return;
+        try
+        {
+            await ChangeAsync(turn, token => SnapshotEvaluator.RetryTransientAsync(() => File.Delete(path), path, token), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            turn.Release();
+        }
     }
 
     /// <summary>Runs a change of a file once the changes of that file that started earlier in this process are done.</summary>
@@ -80,7 +89,7 @@ internal static class AtomicFile
     /// <returns>A task that completes when the change is made.</returns>
     internal static async Task InTurnAsync(string path, Func<CancellationToken, Task> change, CancellationToken cancellationToken)
     {
-        var turn = Turns.GetOrAdd(Path.GetFullPath(path), static _ => new Turn());
+        var turn = TurnOf(path);
         var failuresBefore = turn.Failures;
         await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         var together = turn.FailuresInARowSince(failuresBefore) >= MostFailuresInARow;
@@ -88,13 +97,7 @@ internal static class AtomicFile
             turn.Release();
         try
         {
-            await change(cancellationToken).ConfigureAwait(false);
-            turn.ChangeMade();
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            turn.ChangeFailed();
-            throw;
+            await ChangeAsync(turn, change, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -108,18 +111,37 @@ internal static class AtomicFile
     /// <returns>The path of the file whose access counts.</returns>
     internal static string TargetOf(string path) => File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
 
-    /// <summary>Deletes a file, unless it was written since or is gone.</summary>
-    /// <param name="path">The full path of the file.</param>
-    /// <param name="written">When the file to delete was last written (UTC).</param>
-    private static void DeleteUnchanged(string path, DateTime written)
+    /// <summary>Returns the turn of a file.</summary>
+    /// <param name="path">The path of the file.</param>
+    /// <returns>The turn, the same one for each change of that path.</returns>
+    private static Turn TurnOf(string path) => Turns.GetOrAdd(Path.GetFullPath(path), static _ => new Turn());
+
+    /// <summary>Runs a change and notes in the turn of its file whether it was made or failed.</summary>
+    /// <param name="turn">The turn of the file.</param>
+    /// <param name="change">The change.</param>
+    /// <param name="cancellationToken">A token to cancel the change.</param>
+    /// <returns>A task that completes when the change is made.</returns>
+    private static async Task ChangeAsync(Turn turn, Func<CancellationToken, Task> change, CancellationToken cancellationToken)
     {
-        if (File.GetLastWriteTimeUtc(path) == written)
-            File.Delete(path);
+        try
+        {
+            await change(cancellationToken).ConfigureAwait(false);
+            turn.ChangeMade();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            turn.ChangeFailed();
+            throw;
+        }
     }
 
     /// <summary>The turn of one file: a change waits for it, and releases it when it is done.</summary>
     private sealed class Turn() : SemaphoreSlim(1, 1)
     {
+        /// <summary>Held while the counts are read or changed: changes that go ahead together can end at the same
+        /// moment.</summary>
+        private readonly Lock _counting = new();
+
         /// <summary>The value of <see cref="Failures"/>.</summary>
         private long _failures;
 
@@ -128,17 +150,36 @@ internal static class AtomicFile
 
         /// <summary>How many changes failed. It only goes up, so that a change can count those that failed while it
         /// waited.</summary>
-        public long Failures => Volatile.Read(ref _failures);
+        public long Failures
+        {
+            get
+            {
+                lock (_counting)
+                    return _failures;
+            }
+        }
 
         /// <summary>Returns how many of the changes since a moment failed after the last one that was made.</summary>
         /// <param name="failures">What <see cref="Failures"/> was at that moment.</param>
         /// <returns>The number of failures in a row.</returns>
-        public long FailuresInARowSince(long failures) => Failures - Math.Max(failures, Volatile.Read(ref _failuresWhenMade));
+        public long FailuresInARowSince(long failures)
+        {
+            lock (_counting)
+                return _failures - Math.Max(failures, _failuresWhenMade);
+        }
 
         /// <summary>Notes that a change was made.</summary>
-        public void ChangeMade() => Volatile.Write(ref _failuresWhenMade, Failures);
+        public void ChangeMade()
+        {
+            lock (_counting)
+                _failuresWhenMade = _failures;
+        }
 
         /// <summary>Notes that a change failed.</summary>
-        public void ChangeFailed() => Interlocked.Increment(ref _failures);
+        public void ChangeFailed()
+        {
+            lock (_counting)
+                _failures++;
+        }
     }
 }
