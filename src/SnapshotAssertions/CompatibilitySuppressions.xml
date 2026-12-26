@@ -85,4 +85,46 @@
     <Right>lib/net11.0/SnapshotAssertions.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0014</DiagnosticId>
+    <Target>M:SnapshotAssertions.SnapshotResult.Equals(SnapshotAssertions.SnapshotResult):[T:System.Runtime.CompilerServices.CompilerGeneratedAttribute]</Target>
+    <Left>lib/net10.0/SnapshotAssertions.dll</Left>
+    <Right>lib/net10.0/SnapshotAssertions.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0014</DiagnosticId>
+    <Target>M:SnapshotAssertions.SnapshotResult.GetHashCode:[T:System.Runtime.CompilerServices.CompilerGeneratedAttribute]</Target>
+    <Left>lib/net10.0/SnapshotAssertions.dll</Left>
+    <Right>lib/net10.0/SnapshotAssertions.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0014</DiagnosticId>
+    <Target>M:SnapshotAssertions.SnapshotResult.Equals(SnapshotAssertions.SnapshotResult):[T:System.Runtime.CompilerServices.CompilerGeneratedAttribute]</Target>
+    <Left>lib/net11.0/SnapshotAssertions.dll</Left>
+    <Right>lib/net11.0/SnapshotAssertions.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0014</DiagnosticId>
+    <Target>M:SnapshotAssertions.SnapshotResult.GetHashCode:[T:System.Runtime.CompilerServices.CompilerGeneratedAttribute]</Target>
+    <Left>lib/net11.0/SnapshotAssertions.dll</Left>
+    <Right>lib/net11.0/SnapshotAssertions.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0016</DiagnosticId>
+    <Target>M:SnapshotAssertions.SnapshotResult.Equals(SnapshotAssertions.SnapshotResult)$0:[T:System.Diagnostics.CodeAnalysis.NotNullWhenAttribute]</Target>
+    <Left>lib/net10.0/SnapshotAssertions.dll</Left>
+    <Right>lib/net10.0/SnapshotAssertions.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0016</DiagnosticId>
+    <Target>M:SnapshotAssertions.SnapshotResult.Equals(SnapshotAssertions.SnapshotResult)$0:[T:System.Diagnostics.CodeAnalysis.NotNullWhenAttribute]</Target>
+    <Left>lib/net11.0/SnapshotAssertions.dll</Left>
+    <Right>lib/net11.0/SnapshotAssertions.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
 </Suppressions>

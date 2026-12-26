@@ -60,7 +60,8 @@ internal static class SnapshotAssertionImpl
         CancellationToken cancellationToken)
     {
         content = ApplyScrubbers(content, scrubbers);
-        var result = await SnapshotEvaluator.EvaluateAsync(content, snapshot.Paths, options, cancellationToken).ConfigureAwait(false);
+        var result = await SnapshotEvaluator.EvaluateAsync(
+            content, snapshot.Paths, options, acceptModeOverride: null, TestContext.Current?.Metadata.TestDetails.TestId, cancellationToken).ConfigureAwait(false);
         if (!result.IsPass)
             return AssertionResult.Failed(DescribeFailure(result, snapshot.ProjectBaselinePath));
 

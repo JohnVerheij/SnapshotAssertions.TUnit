@@ -64,7 +64,7 @@ internal static class BaselineReader
     /// <returns>The bytes of the file.</returns>
     internal static async Task<byte[]> ReadAllBytesOnceAsync(string path, CancellationToken cancellationToken)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, useAsync: true);
+        var stream = OpenShared(path);
         await using (stream.ConfigureAwait(false))
         {
             using var buffer = new MemoryStream();
@@ -72,6 +72,38 @@ internal static class BaselineReader
             return buffer.ToArray();
         }
     }
+
+    /// <summary>Reads the whole file as <see cref="ReadAllBytesOnceAsync"/> does, unless it has more bytes than a limit. The
+    /// read stops there: the length of a file can change meanwhile, and not everything at a path has one.</summary>
+    /// <param name="path">The file to read.</param>
+    /// <param name="maxLength">The most bytes to read.</param>
+    /// <param name="cancellationToken">Cancellation token propagated to the file read.</param>
+    /// <returns>The bytes of the file, or <see langword="null"/> when it has more than <paramref name="maxLength"/>.</returns>
+    internal static async Task<byte[]?> ReadAtMostAsync(string path, int maxLength, CancellationToken cancellationToken)
+    {
+        var stream = OpenShared(path);
+        await using (stream.ConfigureAwait(false))
+        {
+            using var buffer = new MemoryStream();
+            var block = new byte[81_920];
+            int read;
+            while ((read = await stream.ReadAsync(block, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                if (buffer.Length + read > maxLength)
+                    return null;
+
+                await buffer.WriteAsync(block.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            }
+
+            return buffer.ToArray();
+        }
+    }
+
+    /// <summary>Opens a file that others can read, replace and delete meanwhile.</summary>
+    /// <param name="path">The file.</param>
+    /// <returns>The stream.</returns>
+    private static FileStream OpenShared(string path)
+        => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, useAsync: true);
 
     /// <summary>
     /// Identifies the encoding declared by the byte-order mark at the start of <paramref name="bytes"/>. The UTF-32

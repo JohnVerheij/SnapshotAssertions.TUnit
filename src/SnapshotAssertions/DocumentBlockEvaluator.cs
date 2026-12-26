@@ -160,16 +160,11 @@ public static class DocumentBlockEvaluator
     private static async Task<DocumentBlockResult> CompareAsync(
         string[] block, string file, string fullPath, Markers markers, bool write, CancellationToken cancellationToken)
     {
-        DocumentText document;
-        try
-        {
-            document = await DocumentText.ReadAsync(file, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            // Also a symbolic link whose target is missing, and a document deleted since the evaluation began.
+        // Missing is also a symbolic link whose target is missing, and a document deleted since the evaluation began.
+        var document = await FileLookup.FindAsync(() => DocumentText.ReadAsync(file, cancellationToken), FileLookup.Looks, cancellationToken).ConfigureAwait(false);
+        if (document is null)
             return DocumentBlockResult.NotFound(fullPath, "the document does not exist", markers.Begin, markers.End);
-        }
+
         var begin = FindBegin(document, markers.Begin, out var problem);
         var end = begin < 0 ? -1 : FindEnd(document, begin, markers.End, out problem);
         if (end < 0)
@@ -188,7 +183,7 @@ public static class DocumentBlockEvaluator
         var current = new string[end - begin - 1];
         for (var i = 0; i < current.Length; i++)
             current[i] = document.Content(begin + 1 + i);
-        return DocumentBlockResult.Mismatched(fullPath, begin + 2 + first, LineDiffRenderer.RenderLines(current, block));
+        return DocumentBlockResult.Mismatched(fullPath, begin + 2 + first, LineDiffRenderer.RenderLines(current, block, begin + 2));
     }
 
     /// <summary>Finds the begin marker's line, which must be the only one.</summary>

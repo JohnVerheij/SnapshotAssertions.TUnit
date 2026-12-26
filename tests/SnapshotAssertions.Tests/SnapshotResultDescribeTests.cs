@@ -130,6 +130,25 @@ internal sealed class SnapshotResultDescribeTests
         await Assert.That(writer.ToString()).IsEqualTo(result.Describe());
     }
 
+    /// <summary>Two results are equal when their outcome, paths and diff are: the suggestions, which no property shows, do not
+    /// count.</summary>
+    [Test]
+    public async Task Equality_IsThatOfTheProperties(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = SnapshotResult.Mismatched("a.expected.txt", "a.actual.txt", new MismatchDiff("-5 ms\n+7 ms\n", "Suggestion"));
+        var same = SnapshotResult.Mismatched("a.expected.txt", "a.actual.txt", "-5 ms\n+7 ms\n");
+
+        await Assert.That(result).IsEqualTo(same);
+        await Assert.That(result.GetHashCode()).IsEqualTo(same.GetHashCode());
+        await Assert.That(result.Describe()).IsNotEqualTo(same.Describe());
+        await Assert.That(result).IsNotEqualTo(SnapshotResult.Mismatched("a.expected.txt", "a.actual.txt", "-5 ms\n+8 ms\n"));
+        await Assert.That(result).IsNotEqualTo(SnapshotResult.Mismatched("a.expected.txt", "b.actual.txt", "-5 ms\n+7 ms\n"));
+        await Assert.That(result).IsNotEqualTo(SnapshotResult.Mismatched("b.expected.txt", "a.actual.txt", "-5 ms\n+7 ms\n"));
+        await Assert.That(SnapshotResult.Matched("a.expected.txt")).IsNotEqualTo(SnapshotResult.Accepted("a.expected.txt"));
+        await Assert.That(result.Equals(null)).IsFalse();
+    }
+
     // ----- Smart-diff suggestions integration (v0.4.0) -----
 
     /// <summary>Mismatched + diff with no known volatile patterns: suggestion section is
@@ -215,8 +234,8 @@ internal sealed class SnapshotResultDescribeTests
     }
 
     /// <summary>Mismatched + diff with one pattern that has TWO hits: header reports
-    /// total-hits count using plural form ("differences" not "difference"). Pins the
-    /// pluralization branch in WriteHeaderLine.</summary>
+    /// total-hits count using plural form ("values" not "value"). Pins the
+    /// pluralization branch of the header.</summary>
     [Test]
     public async Task Mismatched_SinglePatternMultipleHits_PluralHeader(CancellationToken ct)
     {
@@ -224,12 +243,12 @@ internal sealed class SnapshotResultDescribeTests
         var diff = "-a=11111111-2222-3333-4444-555555555555\n-b=22222222-2222-3333-4444-555555555555\n";
         var result = SnapshotResult.Mismatched("snapshots/a.expected.txt", "snapshots/a.actual.txt", diff);
         var description = result.Describe();
-        await Assert.That(description).Contains("Suggestion: 2 differences match a known volatile pattern.");
+        await Assert.That(description).Contains("Suggestion: 2 values that differ match a known volatile pattern.");
     }
 
     /// <summary>Mismatched + diff with one pattern that has exactly ONE hit: header reports
-    /// singular form ("of 1 difference matches"). Pins the singular branch of the totalHits
-    /// ternary in WriteHeaderLine.</summary>
+    /// singular form ("1 value that differs matches"). Pins the singular branch of the
+    /// header.</summary>
     [Test]
     public async Task Mismatched_SinglePatternOneHit_SingularHeader(CancellationToken ct)
     {
@@ -237,7 +256,17 @@ internal sealed class SnapshotResultDescribeTests
         var diff = "-a=11111111-2222-3333-4444-555555555555\n";
         var result = SnapshotResult.Mismatched("snapshots/a.expected.txt", "snapshots/a.actual.txt", diff);
         var description = result.Describe();
-        await Assert.That(description).Contains("Suggestion: 1 of 1 difference matches a known volatile pattern.");
+        await Assert.That(description).Contains("Suggestion: 1 value that differs matches a known volatile pattern.");
+    }
+
+    /// <summary>Two results of the same comparison are equal.</summary>
+    [Test]
+    public async Task Mismatched_SameDiff_Equal(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string Diff = "-a=11111111-2222-3333-4444-555555555555\n";
+
+        await Assert.That(SnapshotResult.Mismatched("e", "a", Diff)).IsEqualTo(SnapshotResult.Mismatched("e", "a", Diff));
     }
 
     /// <summary>Matched outcome: suggestion section never emitted (suggestions are

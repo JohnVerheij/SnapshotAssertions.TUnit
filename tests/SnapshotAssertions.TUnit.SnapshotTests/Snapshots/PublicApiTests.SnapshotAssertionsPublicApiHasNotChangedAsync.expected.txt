@@ -1,6 +1,7 @@
 [assembly: System.Reflection.AssemblyMetadata("IsAotCompatible", "True")]
 [assembly: System.Reflection.AssemblyMetadata("IsTrimmable", "True")]
 [assembly: System.Reflection.AssemblyMetadata("RepositoryUrl", "https://github.com/JohnVerheij/SnapshotAssertions.TUnit")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SnapshotAssertions.TUnit")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SnapshotAssertions.TUnit.Tests")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SnapshotAssertions.Tests")]
 namespace SnapshotAssertions
@@ -166,6 +167,8 @@ namespace SnapshotAssertions
         public bool IsPass { get; }
         public SnapshotAssertions.SnapshotMatchOutcome Outcome { get; }
         public string Describe() { }
+        public bool Equals([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] SnapshotAssertions.SnapshotResult? other) { }
+        public override int GetHashCode() { }
         public void WriteDescription(System.IO.TextWriter writer) { }
         public static SnapshotAssertions.SnapshotResult Accepted(string expectedFilePath) { }
         public static SnapshotAssertions.SnapshotResult Matched(string expectedFilePath) { }

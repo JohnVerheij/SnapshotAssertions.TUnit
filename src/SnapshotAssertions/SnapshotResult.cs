@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 
 namespace SnapshotAssertions;
@@ -11,12 +12,18 @@ namespace SnapshotAssertions;
 /// </summary>
 public sealed record SnapshotResult
 {
+    /// <summary>The scrubber suggestions of a mismatch, as they are shown below the diff; otherwise empty. They do not count
+    /// for equality, as no property shows them.</summary>
+    private readonly string _suggestions;
+
     private SnapshotResult(
         SnapshotMatchOutcome outcome,
         string expectedFilePath,
         string? actualFilePath,
-        string? diff)
+        string? diff,
+        string suggestions = "")
     {
+        _suggestions = suggestions;
         Outcome = outcome;
         ExpectedFilePath = expectedFilePath;
         ActualFilePath = actualFilePath;
@@ -45,6 +52,20 @@ public sealed record SnapshotResult
     /// pass; the others fail.</summary>
     public bool IsPass => Outcome is SnapshotMatchOutcome.Matched or SnapshotMatchOutcome.Accepted;
 
+    /// <summary>Returns whether another result has the same outcome, paths and diff.</summary>
+    /// <param name="other">The other result.</param>
+    /// <returns><see langword="true"/> when all of them are equal.</returns>
+    public bool Equals([NotNullWhen(true)] SnapshotResult? other)
+        => other is not null
+            && Outcome == other.Outcome
+            && string.Equals(ExpectedFilePath, other.ExpectedFilePath, StringComparison.Ordinal)
+            && string.Equals(ActualFilePath, other.ActualFilePath, StringComparison.Ordinal)
+            && string.Equals(Diff, other.Diff, StringComparison.Ordinal);
+
+    /// <summary>Returns a hash code of the outcome, the paths and the diff.</summary>
+    /// <returns>The hash code.</returns>
+    public override int GetHashCode() => HashCode.Combine(Outcome, ExpectedFilePath, ActualFilePath, Diff);
+
     /// <summary>Constructs a <see cref="SnapshotMatchOutcome.Matched"/> result.</summary>
     /// <param name="expectedFilePath">Absolute path to the matching expected file.</param>
     /// <returns>A passing result.</returns>
@@ -66,8 +87,17 @@ public sealed record SnapshotResult
         ArgumentNullException.ThrowIfNull(expectedFilePath);
         ArgumentNullException.ThrowIfNull(actualFilePath);
         ArgumentNullException.ThrowIfNull(diff);
-        return new SnapshotResult(SnapshotMatchOutcome.Mismatched, expectedFilePath, actualFilePath, diff);
+        return Mismatched(expectedFilePath, actualFilePath, new MismatchDiff(diff, DiffSuggestionWriter.Render(DiffSuggestionAnalyzer.Analyze(diff))));
     }
+
+    /// <summary>Constructs a <see cref="SnapshotMatchOutcome.Mismatched"/> result with the suggestions for the whole
+    /// texts.</summary>
+    /// <param name="expectedFilePath">Absolute path to the expected baseline file.</param>
+    /// <param name="actualFilePath">Absolute path to the written actual file.</param>
+    /// <param name="diff">The diff and its suggestions.</param>
+    /// <returns>A failing result describing the mismatch.</returns>
+    internal static SnapshotResult Mismatched(string expectedFilePath, string actualFilePath, MismatchDiff diff)
+        => new(SnapshotMatchOutcome.Mismatched, expectedFilePath, actualFilePath, diff.Text, diff.Suggestions);
 
     /// <summary>Constructs a <see cref="SnapshotMatchOutcome.NoBaseline"/> result.</summary>
     /// <param name="expectedFilePath">Absolute path to where the expected file would be.</param>
@@ -152,7 +182,7 @@ public sealed record SnapshotResult
                 writer.Write(Diff);
                 if (Diff[^1] != '\n')
                     writer.WriteLine();
-                DiffSuggestionWriter.Write(writer, Diff);
+                writer.Write(_suggestions);
             }
             writer.WriteLine();
             writer.WriteLine("To accept the change, copy the actual file over the expected file");

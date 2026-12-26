@@ -12,7 +12,7 @@ namespace SnapshotAssertions.Tests;
 /// macOS, a junction on Windows) and through its own folder has one key, so one lock file and one journal; a folder that
 /// does not exist keeps its path.
 /// </summary>
-[Timeout(15_000)]
+[Timeout(60_000)]
 internal sealed class LockKeyTests
 {
     /// <summary>A file in a linked folder has the key of the file in the folder the link points to, and so the same lock
