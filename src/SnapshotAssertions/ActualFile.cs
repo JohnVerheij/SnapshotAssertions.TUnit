@@ -12,8 +12,8 @@ namespace SnapshotAssertions;
 /// The actual file of a snapshot: a test that fails writes it, and a test that passes deletes it, unless the message of a
 /// failing test points to it. Tests can share one: two tests with the same snapshot name, or two target frameworks with the
 /// same path. So it stays while a test of this run that failed on it has not passed since, and when another process wrote it
-/// after this one started, except when that happens between the look at an older file and its delete. The next run in which the
-/// snapshot matches deletes it.
+/// after this one started, unless that happens in the same instant in which this one writes or deletes it. The next run in
+/// which the snapshot matches deletes it.
 /// </summary>
 internal sealed class ActualFile
 {
@@ -26,15 +26,19 @@ internal sealed class ActualFile
     /// <summary>The full path of the file.</summary>
     private readonly string _path;
 
-    /// <summary>Held while a test is noted and while the file is deleted, so that no test fails between the look at
-    /// <see cref="_failed"/> and the delete.</summary>
+    /// <summary>Held while a write or a test is noted and while the file is deleted, so that no write starts between the look
+    /// at <see cref="_writing"/> and the delete.</summary>
     private readonly Lock _gate = new();
 
     /// <summary>The tests that failed on this file and did not pass since, <see langword="null"/> for an unknown one.</summary>
     private readonly HashSet<string?> _failed = new(StringComparer.Ordinal);
 
-    /// <summary>The write time of the file after this process wrote it last (UTC).</summary>
-    private DateTime? _written;
+    /// <summary>The write times of the files that this process wrote here (UTC). They tell its own file apart from one that
+    /// another process wrote.</summary>
+    private readonly HashSet<DateTime> _written = [];
+
+    /// <summary>How many writes wait or run.</summary>
+    private int _writing;
 
     /// <summary>Initializes the state of one file. Only <see cref="At"/> creates instances.</summary>
     /// <param name="path">The full path of the file.</param>
@@ -45,15 +49,23 @@ internal sealed class ActualFile
     /// <param name="bytes">The file's new bytes.</param>
     /// <param name="test">The ID of the test, or <see langword="null"/> when it is not known: then the file stays for as long
     /// as this process runs.</param>
+    /// <param name="move">Moves the temporary file over the file, or a stand-in in tests.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is written.</returns>
-    internal static async Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, string? test, CancellationToken cancellationToken)
+    internal static async Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, string? test, Action<string, string> move, CancellationToken cancellationToken)
     {
-        // The test is noted first: another one that passes while the write waits or runs leaves the file alone.
+        // Noted first: a test that passes while the write waits or runs leaves the file alone.
         var file = At(path);
-        file.NoteFailed(test);
-        await AtomicFile.WriteNewAsync(path, bytes, cancellationToken).ConfigureAwait(false);
-        await SnapshotEvaluator.RetryTransientAsync(file.NoteWritten, file._path, cancellationToken).ConfigureAwait(false);
+        file.NoteWriteStarted();
+        DateTime? written = null;
+        try
+        {
+            written = await AtomicFile.WriteNewAsync(path, bytes, move, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            file.NoteWriteEnded(test, written);
+        }
     }
 
     /// <summary>Deletes the file when it is there and no failing test needs it, trying again while it is in use.</summary>
@@ -87,19 +99,26 @@ internal sealed class ActualFile
         return process.StartTime.ToUniversalTime();
     }
 
-    /// <summary>Notes that a test failed and needs the file.</summary>
-    /// <param name="test">The ID of the test.</param>
-    private void NoteFailed(string? test)
+    /// <summary>Notes that a write starts.</summary>
+    private void NoteWriteStarted()
     {
         lock (_gate)
-            _failed.Add(test);
+            _writing++;
     }
 
-    /// <summary>Notes the write time of the file, which tells it apart from one that another process writes later.</summary>
-    private void NoteWritten()
+    /// <summary>Notes that a write ended. The test needs the file only when it was written.</summary>
+    /// <param name="test">The ID of the test that failed.</param>
+    /// <param name="written">The write time of the file, or <see langword="null"/> when it was not written.</param>
+    private void NoteWriteEnded(string? test, DateTime? written)
     {
         lock (_gate)
-            _written = File.GetLastWriteTimeUtc(_path);
+        {
+            _writing--;
+            if (written is not { } time)
+                return;
+            _failed.Add(test);
+            _written.Add(time);
+        }
     }
 
     /// <summary>Notes that a test passed. An unknown one can be any test, so what that wrote stays.</summary>
@@ -112,16 +131,16 @@ internal sealed class ActualFile
             _failed.Remove(test);
     }
 
-    /// <summary>Deletes the file when it is of an earlier run, or when this process wrote it last and each test that failed on
-    /// it passed since.</summary>
+    /// <summary>Deletes the file when it is of an earlier run or of this process, and each test that failed on it passed
+    /// since.</summary>
     private void DeleteUnlessNeeded()
     {
         lock (_gate)
         {
-            if (_failed.Count > 0)
+            if (_writing > 0 || _failed.Count > 0)
                 return;
             var written = File.GetLastWriteTimeUtc(_path);
-            if (written < Started || written == _written)
+            if (written < Started || _written.Contains(written))
                 File.Delete(_path);
         }
     }

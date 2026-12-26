@@ -129,6 +129,80 @@ internal sealed class ActualFileTests : IDisposable
         await Assert.That(await ReadActualAsync(cancellationToken)).IsEqualTo("theirs\n");
     }
 
+    /// <summary>A file that another process puts in the place of one of this process right after its write is not taken for
+    /// the one of this process: it stays when the test passes.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task Pass_FileReplacedRightAfterTheWrite_Stays(CancellationToken cancellationToken)
+    {
+        await ActualFile.WriteAsync(
+            _paths.ActualFilePath,
+            "ours\n"u8.ToArray(),
+            "one",
+            static (source, target) =>
+            {
+                AtomicFile.MoveOver(source, target);
+                File.WriteAllText(target, "theirs\n");
+                File.SetLastWriteTimeUtc(target, DateTime.UtcNow.AddMinutes(1));
+            },
+            cancellationToken);
+
+        await PassAsync("one", accept: false, cancellationToken);
+
+        await Assert.That(await ReadActualAsync(cancellationToken)).IsEqualTo("theirs\n");
+    }
+
+    /// <summary>Each file that this process wrote goes, not only the one it noted last: two writes can end in another order
+    /// than they replaced the file.</summary>
+    /// <param name="first">Whether the file is that of the first write.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Pass_FileOfEitherWrite_IsDeleted(bool first, CancellationToken cancellationToken)
+    {
+        await FailAsync("one", "first\n", cancellationToken);
+        var writtenFirst = File.GetLastWriteTimeUtc(_paths.ActualFilePath);
+        await FailAsync("one", "second\n", cancellationToken);
+        if (first)
+        {
+            File.SetLastWriteTimeUtc(_paths.ActualFilePath, writtenFirst);
+        }
+
+        await PassAsync("one", accept: false, cancellationToken);
+
+        await Assert.That(File.Exists(_paths.ActualFilePath)).IsFalse();
+    }
+
+    /// <summary>A write that fails leaves no trace: another test that passes deletes the file of an earlier run.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task Pass_WriteOfAnotherTestFailed_OldFileIsDeleted(CancellationToken cancellationToken)
+    {
+        await WriteOldFileAsync(cancellationToken);
+        await Assert.That(() => FailToWriteAsync("one", cancellationToken)).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(await ReadActualAsync(cancellationToken)).IsEqualTo("old\n");
+
+        await PassAsync("two", accept: false, cancellationToken);
+
+        await Assert.That(File.Exists(_paths.ActualFilePath)).IsFalse();
+    }
+
+    /// <summary>A test whose earlier write worked still needs that file after a later write of it failed.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task Pass_LaterWriteOfAFailingTestFailed_FileStaysUntilThatTestPasses(CancellationToken cancellationToken)
+    {
+        await FailAsync("one", "first\n", cancellationToken);
+        await Assert.That(() => FailToWriteAsync("one", cancellationToken)).ThrowsExactly<InvalidOperationException>();
+
+        await PassAsync("two", accept: false, cancellationToken);
+        await Assert.That(await ReadActualAsync(cancellationToken)).IsEqualTo("first\n");
+
+        await PassAsync("one", accept: false, cancellationToken);
+        await Assert.That(File.Exists(_paths.ActualFilePath)).IsFalse();
+    }
+
     /// <summary>A test that passes while another one waits to write the file does not wait for it, and leaves the old file
     /// to that write.</summary>
     /// <param name="cancellationToken">The test's token.</param>
@@ -138,7 +212,7 @@ internal sealed class ActualFileTests : IDisposable
         await WriteOldFileAsync(cancellationToken);
         using var release = new SemaphoreSlim(0);
         var before = AtomicFile.InTurnAsync(_paths.ActualFilePath, release.WaitAsync, cancellationToken);
-        var write = ActualFile.WriteAsync(_paths.ActualFilePath, "other\n"u8.ToArray(), "one", cancellationToken);
+        var write = ActualFile.WriteAsync(_paths.ActualFilePath, "other\n"u8.ToArray(), "one", AtomicFile.MoveOver, cancellationToken);
 
         var delete = ActualFile.DeleteAsync(_paths.ActualFilePath, "two", cancellationToken);
         var waited = !delete.IsCompleted;
@@ -189,6 +263,10 @@ internal sealed class ActualFileTests : IDisposable
         await File.WriteAllTextAsync(_paths.ActualFilePath, "old\n", cancellationToken);
         File.SetLastWriteTimeUtc(_paths.ActualFilePath, DateTime.UtcNow.AddDays(-1));
     }
+
+    private Task FailToWriteAsync(string test, CancellationToken cancellationToken)
+        => ActualFile.WriteAsync(
+            _paths.ActualFilePath, "not written\n"u8.ToArray(), test, static (_, _) => throw new InvalidOperationException("The move failed."), cancellationToken);
 
     private Task<string> ReadActualAsync(CancellationToken cancellationToken) => File.ReadAllTextAsync(_paths.ActualFilePath, cancellationToken);
 

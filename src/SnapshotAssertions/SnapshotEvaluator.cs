@@ -21,7 +21,7 @@ namespace SnapshotAssertions;
 /// the returned <see cref="SnapshotResult"/> into their framework's pass/fail vocabulary.
 /// <para>
 /// A match deletes an actual file that was written before this process started. A later one stays, as the message of a failed
-/// comparison can point to it, except when another process writes the file at the very moment of that delete.
+/// comparison can point to it, unless another process writes it in the same instant in which this one writes or deletes it.
 /// </para>
 /// </remarks>
 public static class SnapshotEvaluator
@@ -236,7 +236,7 @@ public static class SnapshotEvaluator
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is written.</returns>
     private static Task WriteActualAsync(string path, string content, string? test, CancellationToken cancellationToken)
-        => ActualFile.WriteAsync(path, Utf8WithoutBom.GetBytes(content), test, cancellationToken);
+        => ActualFile.WriteAsync(path, Utf8WithoutBom.GetBytes(content), test, AtomicFile.MoveOver, cancellationToken);
 
     private static void EnsureDirectoryExists(string filePath)
     {

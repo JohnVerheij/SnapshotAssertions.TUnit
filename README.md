@@ -191,8 +191,9 @@ await Assert.That(payload).MatchesSnapshotFile("contract/v1/payload.expected.txt
   It stays while the message of a failing test of the run points to it, also when another test with the same snapshot name
   passes. A retry of the test that passes deletes it when no other failing test needs it, and so does the next run in which
   the snapshot matches. When two target frameworks share the path, each is a run of its own: the one that passes deletes a
-  file that was written before it started and leaves a later one, except when the other run writes the file at the very moment
-  of that delete. A direct call of `SnapshotEvaluator` does not know which test it is for, so what it wrote stays until the next run.
+  file that was written before it started and leaves a later one, unless the other run writes it in the same instant in which
+  this one writes or deletes it. A direct call of `SnapshotEvaluator` does not know which test it is for, so what it wrote
+  stays until the next run.
 
 With a custom path ending in `.expected.txt` (exact case), the actual file is the matching `.actual.txt`. For any other
 extension, `.actual` is inserted before it: `payload.json` gets `payload.actual.json`, and `frame.golden.txt` gets

@@ -26,7 +26,7 @@ internal static class AtomicFile
     private static readonly ConcurrentDictionary<string, Turn> Turns = new(StringComparer.Ordinal);
 
     /// <summary>Moves a file, the first path, over another one or to the path of a new one, the second.</summary>
-    private static readonly Action<string, string> MoveOver = static (source, target) => File.Move(source, target, overwrite: true);
+    internal static readonly Action<string, string> MoveOver = static (source, target) => File.Move(source, target, overwrite: true);
 
     /// <summary>Writes a file atomically, keeping who can read it.</summary>
     /// <param name="path">The full path of the file.</param>
@@ -56,7 +56,28 @@ internal static class AtomicFile
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is replaced.</returns>
     internal static Task WriteNewAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
-        => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveOver).RunAsync, cancellationToken);
+        => WriteNewAsync(path, bytes, MoveOver, cancellationToken);
+
+    /// <summary>As <see cref="WriteNewAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>, and says which write time the
+    /// file got.</summary>
+    /// <param name="path">The full path of the file.</param>
+    /// <param name="bytes">The file's new bytes.</param>
+    /// <param name="move">Moves the temporary file over the file: <see cref="MoveOver"/>, or a stand-in in tests.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>The write time (UTC) that the file got.</returns>
+    internal static async Task<DateTime> WriteNewAsync(string path, ReadOnlyMemory<byte> bytes, Action<string, string> move, CancellationToken cancellationToken)
+    {
+        var written = default(DateTime);
+        await InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveAndNote).RunAsync, cancellationToken).ConfigureAwait(false);
+        return written;
+
+        void MoveAndNote(string source, string target)
+        {
+            // A move keeps the write time. After it, another process can have replaced the file already.
+            written = File.GetLastWriteTimeUtc(source);
+            move(source, target);
+        }
+    }
 
     /// <summary>Runs a change of a file once the changes of that file that started earlier in this process are done.</summary>
     /// <param name="path">The full path of the file.</param>
