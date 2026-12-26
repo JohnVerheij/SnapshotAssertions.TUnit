@@ -188,8 +188,10 @@ await Assert.That(payload).MatchesSnapshotFile("contract/v1/payload.expected.txt
 
 - `.expected.txt`: the committed baseline. Diffed against actual output on every test run.
 - `.actual.txt`: transient diff output, written next to the expected file when the actual content does not match. Gitignored; never commit.
-  It stays while the message of a failing test points to it, also when another test with the same snapshot name passes. A
-  retry of the test that passes deletes it, and so does the next run in which the snapshot matches.
+  It stays while the message of a failing test of the run points to it, also when another test with the same snapshot name
+  passes. A retry of the test that passes deletes it, and so does the next run in which the snapshot matches. When two
+  target frameworks share the path, each is a run of its own: the one that passes deletes a file that was written before it
+  started. A direct call of `SnapshotEvaluator` does not know which test it is for, so what it wrote stays until the next run.
 
 With a custom path ending in `.expected.txt` (exact case), the actual file is the matching `.actual.txt`. For any other
 extension, `.actual` is inserted before it: `payload.json` gets `payload.actual.json`, and `frame.golden.txt` gets

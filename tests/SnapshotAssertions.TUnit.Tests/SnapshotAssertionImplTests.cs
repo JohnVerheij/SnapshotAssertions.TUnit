@@ -53,6 +53,51 @@ internal sealed class SnapshotAssertionImplTests
         await Assert.That(captured.Message).Contains("active TUnit test context");
     }
 
+    /// <summary>Without a test context the test is not known: the actual file of a failure stays when the content matches
+    /// after all, as another test can have written it.</summary>
+    [Test]
+    public async Task Evaluate_NoTestContext_LeavesTheActualFile(CancellationToken ct)
+    {
+        var directory = Directory.CreateTempSubdirectory("snapshot-no-context-");
+        try
+        {
+            var expected = Path.Combine(directory.FullName, "Shared.expected.txt");
+            var actual = Path.Combine(directory.FullName, "Shared.actual.txt");
+            await File.WriteAllTextAsync(expected, "same\n", ct);
+
+            await Assert.That(await EvaluateWithoutContextAsync("other\n", expected, actual, ct)).IsFalse();
+            await Assert.That(await EvaluateWithoutContextAsync("same\n", expected, actual, ct)).IsTrue();
+
+            await Assert.That(await File.ReadAllTextAsync(actual, ct)).IsEqualTo("other\n");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Compares content with a baseline where no test is current.</summary>
+    /// <param name="content">The content.</param>
+    /// <param name="expected">The path of the baseline.</param>
+    /// <param name="actual">The path of the actual file.</param>
+    /// <param name="ct">A token to cancel the comparison.</param>
+    /// <returns>Whether the content matches.</returns>
+    private static async Task<bool> EvaluateWithoutContextAsync(string content, string expected, string actual, CancellationToken ct)
+    {
+        Task<bool> evaluation;
+        using (ExecutionContext.SuppressFlow())
+        {
+            evaluation = Task.Run(async () =>
+            {
+                var snapshot = new ResolvedSnapshot(new SnapshotPaths(expected, actual), ProjectBaselinePath: null, OutputCopy: null);
+                var result = await SnapshotAssertionImpl.EvaluateAsync(content, scrubbers: null, new SnapshotOptions(), snapshot, ct);
+                return TestContext.Current is null && result.IsPassed;
+            }, ct);
+        }
+
+        return await evaluation;
+    }
+
     /// <summary>
     /// Read path: with accept-mode off, a name-derived snapshot resolves against the runtime
     /// copy under <c>bin/</c> (<see cref="AppContext.BaseDirectory"/>).
