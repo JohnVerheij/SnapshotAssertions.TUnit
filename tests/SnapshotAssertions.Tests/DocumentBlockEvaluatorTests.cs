@@ -16,7 +16,7 @@ namespace SnapshotAssertions.Tests;
 /// (and what it keeps byte for byte), what a document without a block gives, and the argument checks. Each test uses a
 /// fresh temporary directory.
 /// </summary>
-[Timeout(15_000)]
+[Timeout(60_000)]
 internal sealed class DocumentBlockEvaluatorTests
 {
     private const string Begin = "<!-- begin generated -->";

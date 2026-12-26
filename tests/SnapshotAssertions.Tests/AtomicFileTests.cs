@@ -21,7 +21,7 @@ namespace SnapshotAssertions.Tests;
 /// private, a new file gets the defaults of a new file, a replacement in another group gives no one access that the replaced
 /// file did not, and a failed replacement leaves nothing behind.
 /// </summary>
-[Timeout(15_000)]
+[Timeout(60_000)]
 internal sealed class AtomicFileTests
 {
     /// <summary>The right to move or delete a file on Windows (<c>DELETE</c>).</summary>

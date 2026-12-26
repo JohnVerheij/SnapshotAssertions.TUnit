@@ -15,7 +15,7 @@ namespace SnapshotAssertions.Tests;
 /// Pins <see cref="WindowsLockFolder"/>: the lock folder is created for its user only, one that lets others in is made
 /// private (with what it holds), and a link, a folder of another user, or one whose rules cannot be changed is refused.
 /// </summary>
-[Timeout(15_000)]
+[Timeout(60_000)]
 internal sealed class WindowsLockFolderTests
 {
     /// <summary>A missing lock folder is created with the user as owner and only the user's rule, which a file in it

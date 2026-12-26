@@ -486,7 +486,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
             var path = Path.Combine(directory, "shared.txt");
             await File.WriteAllTextAsync(path, "old", cancellationToken);
             using var release = new SemaphoreSlim(0);
-            var before = AtomicFile.InTurnAsync(Path.Combine(directory, ".", "SHARED.txt"), release.WaitAsync, Timeout.InfiniteTimeSpan, cancellationToken);
+            var before = AtomicFile.InTurnAsync(Path.Combine(directory, ".", "SHARED.txt"), release.WaitAsync, cancellationToken);
 
             var waiting = change switch
             {
@@ -520,8 +520,8 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         var name = Guid.NewGuid().ToString("N");
         var ran = false;
 
-        var before = AtomicFile.InTurnAsync(name + ".a", release.WaitAsync, Timeout.InfiniteTimeSpan, cancellationToken);
-        await AtomicFile.InTurnAsync(name + ".b", _ => Run(ref ran), Timeout.InfiniteTimeSpan, cancellationToken);
+        var before = AtomicFile.InTurnAsync(name + ".a", release.WaitAsync, cancellationToken);
+        await AtomicFile.InTurnAsync(name + ".b", _ => Run(ref ran), cancellationToken);
 
         await Assert.That(before.IsCompleted).IsFalse();
         await Assert.That(ran).IsTrue();
@@ -544,9 +544,9 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         {
             await release.WaitAsync(token);
             throw new IOException("refused");
-        }, Timeout.InfiniteTimeSpan, cancellationToken);
-        var canceled = AtomicFile.InTurnAsync(name, _ => Run(ref canceledRan), Timeout.InfiniteTimeSpan, cancel.Token);
-        var next = AtomicFile.InTurnAsync(name, _ => Run(ref nextRan), Timeout.InfiniteTimeSpan, cancellationToken);
+        }, cancellationToken);
+        var canceled = AtomicFile.InTurnAsync(name, _ => Run(ref canceledRan), cancel.Token);
+        var next = AtomicFile.InTurnAsync(name, _ => Run(ref nextRan), cancellationToken);
         await cancel.CancelAsync();
         await Task.WhenAny(canceled);
         var nextWaited = !nextRan;
@@ -561,27 +561,56 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         await Assert.That(nextRan).IsTrue();
     }
 
-    /// <summary>A change that waited as long as it may runs without its turn, and leaves the turn to the change that has it:
-    /// the one after it still waits.</summary>
+    /// <summary>On a file that cannot be written, the changes that waited while three others failed go ahead together, instead
+    /// of failing one after the other. A canceled change does not count, nor does a failure before a change asked for its
+    /// turn.</summary>
     /// <param name="cancellationToken">The test's token.</param>
     [Test]
-    public async Task Change_WaitedTooLong_RunsWithoutItsTurn(CancellationToken cancellationToken)
+    public async Task Change_FileThatCannotBeWritten_WaitingOnesGoTogether(CancellationToken cancellationToken)
     {
+        var inUse = new IOException("in use");
+        var readOnly = new UnauthorizedAccessException("read-only");
+
+        await Assert.That(await LastOneWaitsAsync([inUse, readOnly, new OperationCanceledException()], expected: true)).IsTrue();
+        await Assert.That(await LastOneWaitsAsync([inUse, readOnly, readOnly], expected: false)).IsFalse();
+
         var name = Guid.NewGuid().ToString("N");
+        for (var number = 0; number < 3; number++)
+            await Assert.That(async () => await AtomicFile.InTurnAsync(name, _ => Task.FromException(inUse), cancellationToken)).Throws<IOException>();
         using var release = new SemaphoreSlim(0);
         var ran = false;
-        var nextRan = false;
-
-        var before = AtomicFile.InTurnAsync(name, release.WaitAsync, Timeout.InfiniteTimeSpan, cancellationToken);
-        await AtomicFile.InTurnAsync(name, _ => Run(ref ran), TimeSpan.FromMilliseconds(1), cancellationToken);
-        var next = AtomicFile.InTurnAsync(name, _ => Run(ref nextRan), Timeout.InfiniteTimeSpan, cancellationToken);
-
-        await Assert.That(ran).IsTrue();
-        await Assert.That(before.IsCompleted).IsFalse();
-        await Assert.That(nextRan).IsFalse();
+        var before = AtomicFile.InTurnAsync(name, release.WaitAsync, cancellationToken);
+        var next = AtomicFile.InTurnAsync(name, _ => Run(ref ran), cancellationToken);
+        await Assert.That(ran).IsFalse();
         release.Release();
         await Task.WhenAll(before, next);
-        await Assert.That(nextRan).IsTrue();
+
+        // Four or more changes wait for the first one: those that fail, one that holds its turn, and the last.
+        async Task<bool> LastOneWaitsAsync(Exception[] failures, bool expected)
+        {
+            var shared = Guid.NewGuid().ToString("N");
+            using var start = new SemaphoreSlim(0);
+            using var started = new SemaphoreSlim(0);
+            using var end = new SemaphoreSlim(0);
+            var first = AtomicFile.InTurnAsync(shared, start.WaitAsync, cancellationToken);
+            var failed = Task.WhenAll(failures.Select(failure => AtomicFile.InTurnAsync(shared, _ => Task.FromException(failure), cancellationToken)).ToArray());
+            var holder = AtomicFile.InTurnAsync(shared, async token =>
+            {
+                started.Release();
+                await end.WaitAsync(token);
+            }, cancellationToken);
+            var last = AtomicFile.InTurnAsync(shared, _ => Task.CompletedTask, cancellationToken);
+
+            start.Release();
+            await started.WaitAsync(cancellationToken);
+            await Task.WhenAny(last, Task.Delay(expected ? HoldMilliseconds : 30_000, cancellationToken));
+            var waited = !last.IsCompleted;
+            end.Release();
+            await Task.WhenAll(first, holder, last);
+            await Task.WhenAny(failed);
+            await Assert.That(failed.Exception?.InnerExceptions.Count).IsEqualTo(failures.Count(static failure => failure is not OperationCanceledException));
+            return waited;
+        }
     }
 
     /// <summary>Many tests that share a name and run at once all report their result, in accept mode and without it, as each
