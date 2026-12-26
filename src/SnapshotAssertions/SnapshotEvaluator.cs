@@ -146,7 +146,7 @@ public static class SnapshotEvaluator
 
         if (SnapshotComparer.AreEqual(actualContent, expectedContent, options))
         {
-            await DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
+            await AtomicFile.DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
             return SnapshotResult.Matched(expectedPath);
         }
 
@@ -199,7 +199,7 @@ public static class SnapshotEvaluator
         CancellationToken cancellationToken)
     {
         await AtomicFile.WriteAsync(expectedPath, Utf8WithoutBom.GetBytes(normalizedContent), cancellationToken).ConfigureAwait(false);
-        await DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
         return SnapshotResult.Accepted(expectedPath);
     }
 
@@ -220,16 +220,6 @@ public static class SnapshotEvaluator
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
     }
-
-    private static Task DeleteIfExistsAsync(string path, CancellationToken cancellationToken)
-        => RetryTransientAsync(
-            () =>
-            {
-                if (File.Exists(path))
-                    File.Delete(path);
-            },
-            path,
-            cancellationToken);
 
     /// <summary>
     /// Runs a file operation on <paramref name="path"/> and repeats it when it fails because another evaluation of the

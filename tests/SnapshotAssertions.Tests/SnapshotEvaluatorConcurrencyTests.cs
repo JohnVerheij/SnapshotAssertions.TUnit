@@ -468,6 +468,161 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         await Assert.That(attempts).IsEqualTo(1);
     }
 
+    /// <summary>A write or delete of a file waits for the change of that file that this process is making, also when it is
+    /// named in another spelling, and then completes.</summary>
+    /// <param name="change">Which change waits.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments("write")]
+    [Arguments("write of a read file")]
+    [Arguments("write new")]
+    [Arguments("delete")]
+    public async Task Change_WaitsForTheOneBefore(string change, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = CreateTempDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "shared.txt");
+            await File.WriteAllTextAsync(path, "old", cancellationToken);
+            using var release = new SemaphoreSlim(0);
+            var before = AtomicFile.InTurnAsync(Path.Combine(directory, ".", "SHARED.txt"), release.WaitAsync, Timeout.InfiniteTimeSpan, cancellationToken);
+
+            var waiting = change switch
+            {
+                "write" => AtomicFile.WriteAsync(path, "new"u8.ToArray(), cancellationToken),
+                "write of a read file" => AtomicFile.WriteAsync(path, "new"u8.ToArray(), "old"u8.ToArray(), cancellationToken),
+                "write new" => AtomicFile.WriteNewAsync(path, "new"u8.ToArray(), cancellationToken),
+                _ => AtomicFile.DeleteIfExistsAsync(path, cancellationToken),
+            };
+            await Task.Delay(HoldMilliseconds, cancellationToken);
+            var waited = !waiting.IsCompleted;
+            var meanwhile = await File.ReadAllTextAsync(path, cancellationToken);
+            release.Release();
+            await Task.WhenAll(before, waiting);
+
+            await Assert.That(waited).IsTrue();
+            await Assert.That(meanwhile).IsEqualTo("old");
+            await Assert.That(File.Exists(path) ? await File.ReadAllTextAsync(path, cancellationToken) : null).IsEqualTo(change is "delete" ? null : "new");
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>A change of another file does not wait.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task Change_OfAnotherFile_DoesNotWait(CancellationToken cancellationToken)
+    {
+        using var release = new SemaphoreSlim(0);
+        var name = Guid.NewGuid().ToString("N");
+        var ran = false;
+
+        var before = AtomicFile.InTurnAsync(name + ".a", release.WaitAsync, Timeout.InfiniteTimeSpan, cancellationToken);
+        await AtomicFile.InTurnAsync(name + ".b", _ => Run(ref ran), Timeout.InfiniteTimeSpan, cancellationToken);
+
+        await Assert.That(before.IsCompleted).IsFalse();
+        await Assert.That(ran).IsTrue();
+        release.Release();
+        await before;
+    }
+
+    /// <summary>A change that fails ends its turn, and one that is canceled while it waits does not run.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task Change_FailedOrCanceled_NextOneRuns(CancellationToken cancellationToken)
+    {
+        var name = Guid.NewGuid().ToString("N");
+        using var release = new SemaphoreSlim(0);
+        var canceledRan = false;
+        var nextRan = false;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        var failed = AtomicFile.InTurnAsync(name, async token =>
+        {
+            await release.WaitAsync(token);
+            throw new IOException("refused");
+        }, Timeout.InfiniteTimeSpan, cancellationToken);
+        var canceled = AtomicFile.InTurnAsync(name, _ => Run(ref canceledRan), Timeout.InfiniteTimeSpan, cancel.Token);
+        var next = AtomicFile.InTurnAsync(name, _ => Run(ref nextRan), Timeout.InfiniteTimeSpan, cancellationToken);
+        await cancel.CancelAsync();
+        await Task.WhenAny(canceled);
+        var nextWaited = !nextRan;
+        release.Release();
+        await next;
+        await Task.WhenAny(failed);
+
+        await Assert.That(canceled.IsCanceled).IsTrue();
+        await Assert.That(failed.Exception?.InnerException).IsTypeOf<IOException>();
+        await Assert.That(nextWaited).IsTrue();
+        await Assert.That(canceledRan).IsFalse();
+        await Assert.That(nextRan).IsTrue();
+    }
+
+    /// <summary>A change that waited as long as it may runs without its turn, and leaves the turn to the change that has it:
+    /// the one after it still waits.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task Change_WaitedTooLong_RunsWithoutItsTurn(CancellationToken cancellationToken)
+    {
+        var name = Guid.NewGuid().ToString("N");
+        using var release = new SemaphoreSlim(0);
+        var ran = false;
+        var nextRan = false;
+
+        var before = AtomicFile.InTurnAsync(name, release.WaitAsync, Timeout.InfiniteTimeSpan, cancellationToken);
+        await AtomicFile.InTurnAsync(name, _ => Run(ref ran), TimeSpan.FromMilliseconds(1), cancellationToken);
+        var next = AtomicFile.InTurnAsync(name, _ => Run(ref nextRan), Timeout.InfiniteTimeSpan, cancellationToken);
+
+        await Assert.That(ran).IsTrue();
+        await Assert.That(before.IsCompleted).IsFalse();
+        await Assert.That(nextRan).IsFalse();
+        release.Release();
+        await Task.WhenAll(before, next);
+        await Assert.That(nextRan).IsTrue();
+    }
+
+    /// <summary>Many tests that share a name and run at once all report their result, in accept mode and without it, as each
+    /// change of the shared file waits for the one before.</summary>
+    /// <param name="accept">Whether the tests accept their value.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ManyAtOnce_OneName_EachReportsItsResult(bool accept, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = CreateTempDirectory();
+        try
+        {
+            var paths = SnapshotFileResolver.ResolveByName(directory, "shared");
+            await File.WriteAllTextAsync(paths.ExpectedFilePath, "other\n", cancellationToken);
+
+            var results = await Task.WhenAll(Enumerable.Range(0, 100).Select(number => Task.Run(
+                () => SnapshotEvaluator.EvaluateAsync($"content {number}\n", paths, SnapshotOptions.Default, acceptModeOverride: accept, cancellationToken: cancellationToken),
+                cancellationToken)));
+
+            await Assert.That(results.Select(result => result.Outcome).Distinct()).IsEquivalentTo([accept ? SnapshotMatchOutcome.Accepted : SnapshotMatchOutcome.Mismatched]);
+            await Assert.That(await File.ReadAllTextAsync(accept ? paths.ExpectedFilePath : paths.ActualFilePath, cancellationToken)).StartsWith("content ", StringComparison.Ordinal);
+            await Assert.That(Directory.GetFiles(directory, "*.tmp")).IsEmpty();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>Notes that a change ran.</summary>
+    /// <param name="ran">Set to <see langword="true"/>.</param>
+    /// <returns>A completed task.</returns>
+    private static Task Run(ref bool ran)
+    {
+        ran = true;
+        return Task.CompletedTask;
+    }
+
     /// <summary>Lets go of a holder that is still open, so that the test directory can be deleted.</summary>
     private static async Task ReleaseAsync(FileStream? holder)
     {

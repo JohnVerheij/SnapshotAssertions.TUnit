@@ -30,14 +30,19 @@ namespace SnapshotAssertions;
 /// it lets in could open the file in that instant, and keep it open. A file that does not exist gets the defaults of the folder
 /// and the process, as any new file does.
 /// </para>
+/// <para>
+/// A file that gets the access of a new one (<paramref name="keepAccess"/> is <see langword="false"/>) has nothing to protect:
+/// on Windows its temporary file is closed before the move. An open file cannot be replaced, so the write of another process
+/// that follows at once would have to try again.
+/// </para>
 /// </summary>
 /// <param name="path">The full path of the file. For a link, the access is that of the file it leads to; the link itself
 /// becomes a file.</param>
 /// <param name="bytes">The file's new bytes.</param>
 /// <param name="keepAccess">Whether the file keeps the access of the file it replaces, or gets that of a new file.</param>
-/// <param name="replacing">The bytes the file was read with, which it must still hold just before it is replaced, or
-/// <see langword="null"/> to replace it whatever it holds, or write it when there is none. A change in the instant between
-/// that check and the replace is not seen.</param>
+/// <param name="replacing">The bytes the file was read with, which it must still hold just before it is replaced, and not as a
+/// link, or <see langword="null"/> to replace it whatever it is and holds, or write it when there is none. A change in the
+/// instant between that check and the replace is not seen.</param>
 /// <param name="created">Called with the path of each temporary file before its content is written; for tests.</param>
 /// <param name="move">Moves the temporary file over the file, or a stand-in in tests, such as one that fails at first.</param>
 internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool keepAccess, byte[]? replacing, Func<string, Task>? created, Action<string, string> move)
@@ -145,6 +150,8 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
             if (access.HasRulesOfFolder && !access.TryGive(stream))
                 return false;
             await FillAsync(stream, cancellationToken).ConfigureAwait(false);
+            if (!keepAccess)
+                await stream.DisposeAsync().ConfigureAwait(false);
 
             return access.TryGive(stream)
                 && await TryMoveAsync(temporaryPath, () => Task.FromResult(access.IsUnchanged(stream)), cancellationToken).ConfigureAwait(false);
@@ -259,13 +266,15 @@ internal sealed class AtomicWrite(string path, ReadOnlyMemory<byte> bytes, bool 
         return holds ? unchanged : throw Changed();
     }
 
-    /// <summary>Returns whether the file holds the given bytes. The read shares the file with every other use, so that it
-    /// neither fails on a file that an editor has open nor makes the editor's save fail.</summary>
+    /// <summary>Returns whether the file holds the given bytes, and is not a link, which the replace would turn into a file. The
+    /// read shares the file with every other use, so that it neither fails on a file that an editor has open nor makes the
+    /// editor's save fail.</summary>
     /// <param name="expected">The bytes.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns><see langword="true"/> when it holds exactly these bytes.</returns>
     private async Task<bool> HoldsAsync(byte[] expected, CancellationToken cancellationToken)
-        => (await BaselineReader.ReadAllBytesOnceAsync(path, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(expected);
+        => new FileInfo(path).LinkTarget is null
+        && (await BaselineReader.ReadAllBytesOnceAsync(path, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(expected);
 
     /// <summary>Refuses a file that was there and is gone, before anything is written: neither the access it had nor that of a
     /// new file is right for its content then, and either can let in someone whom the other kept out.</summary>

@@ -362,6 +362,48 @@ internal sealed class AtomicFileTests
         }
     }
 
+    /// <summary>A file that becomes a link while accept mode writes it is refused, also when the link leads to a file with the
+    /// same text: the link stays, and the file it leads to too. Skipped where the process may not create a symbolic link
+    /// (Windows without developer mode); the Linux run covers it.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Replace_FileBecomesALink_Refused(CancellationToken ct)
+    {
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Tests.cs");
+            var target = Path.Combine(folder, "Target.cs");
+            await File.WriteAllTextAsync(path, "old", ct);
+            await File.WriteAllTextAsync(target, "old", ct);
+            var read = await File.ReadAllBytesAsync(path, ct);
+            try
+            {
+                File.CreateSymbolicLink(Path.Combine(folder, "probe"), target);
+                File.Delete(Path.Combine(folder, "probe"));
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                Skip.Test("This process may not create a symbolic link: " + failure.Message);
+            }
+
+            await Assert.That(async () => await ReplaceAsync(path, read, created: _ =>
+            {
+                File.Delete(path);
+                File.CreateSymbolicLink(path, target);
+                return Task.CompletedTask;
+            }, Move, ct)).Throws<IOException>().WithMessageContaining("changed while accept mode was writing it", StringComparison.Ordinal);
+
+            await Assert.That(new FileInfo(path).LinkTarget).IsEqualTo(target);
+            await Assert.That(await File.ReadAllTextAsync(target, ct)).IsEqualTo("old");
+            await Assert.That(Directory.GetFileSystemEntries(folder)).IsEquivalentTo([path, target]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>A save while another process blocks the move is not overwritten by a later attempt either: the file is
     /// checked again before each one.</summary>
     /// <param name="ct">The test's token.</param>
@@ -422,6 +464,57 @@ internal sealed class AtomicFileTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>On Windows the temporary file of a file with the access of a new one is closed when it is moved, so that the
+    /// next write can replace the file at once. One that got the access of the file it replaces is still open.</summary>
+    /// <param name="keepAccess">Whether the file keeps its access.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Write_TemporaryFileAtTheMove_OpenOnlyToKeepAccess(bool keepAccess, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+            Skip.Test("An open file can be replaced on Linux and macOS.");
+
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "Checkout.actual.txt");
+            await File.WriteAllTextAsync(path, "old", ct);
+            var open = !keepAccess;
+
+            await new AtomicWrite(path, "new"u8.ToArray(), keepAccess, replacing: null, created: null, (source, target) =>
+            {
+                open = IsOpen(source);
+                Move(source, target);
+            }).RunAsync(ct);
+
+            await Assert.That(open).IsEqualTo(keepAccess);
+            await Assert.That(await File.ReadAllTextAsync(path, ct)).IsEqualTo("new");
+            await Assert.That(Directory.GetFiles(folder)).IsEquivalentTo([path]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>Returns whether a file is open somewhere.</summary>
+    /// <param name="path">The file.</param>
+    /// <returns><see langword="true"/> when it cannot be opened for this caller alone.</returns>
+    private static bool IsOpen(string path)
+    {
+        try
+        {
+            using var alone = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
         }
     }
 

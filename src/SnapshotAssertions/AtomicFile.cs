@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,12 +9,22 @@ namespace SnapshotAssertions;
 /// <summary>
 /// Writes a file so that a reader never sees it half written: a temporary file is moved over it, which publishes the old or
 /// the new content, never a mix (<see cref="AtomicWrite"/>); on Windows a reader can find no file for an instant
-/// (<see cref="FileLookup"/>). Parallel writers of one file (the test processes of two target
-/// frameworks) can meet a transient sharing failure on Windows, which the move rides out by trying again; the last writer
-/// wins.
+/// (<see cref="FileLookup"/>). The changes of one file in this process take turns; the last one wins. Without that, on
+/// Windows, many tests that share a snapshot name block each other: a file cannot be replaced while the write before it still
+/// has it open. Another process (the run of another target framework) can still be in the way at that moment, which the move
+/// rides out by trying again.
 /// </summary>
 internal static class AtomicFile
 {
+    /// <summary>How long a change waits for its turn. Turns take milliseconds, except on a file that cannot be written, where
+    /// each one fails after a second or two: past this wait a change goes ahead without its turn, so that many of them on
+    /// such a file do not fail one after the other.</summary>
+    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>One turn per file (full path, case-insensitive). Two paths that lead to one file through a link have two,
+    /// and then try again as two processes do.</summary>
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Turns = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Writes a file atomically, keeping who can read it.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="bytes">The file's new bytes.</param>
@@ -21,7 +32,7 @@ internal static class AtomicFile
     /// <returns>A task that completes when the file is replaced.</returns>
     /// <exception cref="IOException">The file was there and is gone, or its access keeps changing.</exception>
     internal static Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
-        => new AtomicWrite(path, bytes, keepAccess: true, replacing: null, created: null, MoveOver).RunAsync(cancellationToken);
+        => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: true, replacing: null, created: null, MoveOver).RunAsync, LongestWait, cancellationToken);
 
     /// <summary>Writes a file atomically, keeping who can read it, only when it still holds the bytes it was read with: a
     /// file that changed meanwhile (an editor saved it) is not overwritten.</summary>
@@ -32,7 +43,7 @@ internal static class AtomicFile
     /// <returns>A task that completes when the file is replaced.</returns>
     /// <exception cref="IOException">The file changed since it was read.</exception>
     internal static Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, byte[] replacing, CancellationToken cancellationToken)
-        => new AtomicWrite(path, bytes, keepAccess: true, replacing, created: null, MoveOver).RunAsync(cancellationToken);
+        => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: true, replacing, created: null, MoveOver).RunAsync, LongestWait, cancellationToken);
 
     /// <summary>Writes a file atomically with the access of a new file in its folder, whatever the file it replaces had, if
     /// there is one: for the files in the private lock folder, which take the folder's access, and for the actual output of a
@@ -42,7 +53,38 @@ internal static class AtomicFile
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is replaced.</returns>
     internal static Task WriteNewAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
-        => new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveOver).RunAsync(cancellationToken);
+        => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveOver).RunAsync, LongestWait, cancellationToken);
+
+    /// <summary>Deletes a file when it is there, trying again while another evaluation replaces it.</summary>
+    /// <param name="path">The full path of the file.</param>
+    /// <param name="cancellationToken">A token to cancel the delete.</param>
+    /// <returns>A task that completes when there is no file.</returns>
+    internal static Task DeleteIfExistsAsync(string path, CancellationToken cancellationToken)
+        => File.Exists(path)
+            ? InTurnAsync(path, token => SnapshotEvaluator.RetryTransientAsync(() => File.Delete(path), path, token), LongestWait, cancellationToken)
+            : Task.CompletedTask;
+
+    /// <summary>Runs a change of a file once the changes of that file that started earlier in this process are done.</summary>
+    /// <param name="path">The full path of the file.</param>
+    /// <param name="change">The change, called with <paramref name="cancellationToken"/>. It must not change the file through
+    /// this class: that waits for this turn to end.</param>
+    /// <param name="longestWait">How long it waits for its turn, before it runs without one.</param>
+    /// <param name="cancellationToken">A token to cancel the wait and the change.</param>
+    /// <returns>A task that completes when the change is made.</returns>
+    internal static async Task InTurnAsync(string path, Func<CancellationToken, Task> change, TimeSpan longestWait, CancellationToken cancellationToken)
+    {
+        var turn = Turns.GetOrAdd(Path.GetFullPath(path), static _ => new SemaphoreSlim(1, 1));
+        var hasTurn = await turn.WaitAsync(longestWait, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await change(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (hasTurn)
+                turn.Release();
+        }
+    }
 
     /// <summary>Moves a file over another one.</summary>
     /// <param name="source">The file to move.</param>
