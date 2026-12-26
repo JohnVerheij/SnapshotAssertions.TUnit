@@ -47,8 +47,8 @@ public static class SnapshotEvaluator
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
     /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
-    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline that was deleted or whose
-    /// access kept changing while it was written.</exception>
+    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline whose access kept changing
+    /// while it was written. One that was deleted meanwhile does too, on Windows after about a tenth of a second.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
     /// same retries; its message names the file. Or, in accept mode on Windows, the new file cannot get the baseline's access
     /// rules, which fails at once.</exception>
@@ -84,8 +84,8 @@ public static class SnapshotEvaluator
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
     /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
-    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline that was deleted or whose
-    /// access kept changing while it was written.</exception>
+    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline whose access kept changing
+    /// while it was written. One that was deleted meanwhile does too, on Windows after about a tenth of a second.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
     /// same retries; its message names the file. Or, in accept mode on Windows, the new file cannot get the baseline's access
     /// rules, which fails at once.</exception>

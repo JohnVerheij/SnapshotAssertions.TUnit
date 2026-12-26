@@ -176,7 +176,41 @@ internal sealed class FileLookupTests
             },
             ct);
 
-    /// <summary>Starts an evaluation without its file, writes the file, and checks that the evaluation finds it.</summary>
+    /// <summary>A baseline that is a link to a file that is gone counts as missing, on every system; accept mode puts a file in
+    /// the place of the link. Skipped where the process may not create a link.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task Baseline_LinkToAFileThatIsGone_IsMissing(CancellationToken ct)
+    {
+        var root = Directory.CreateTempSubdirectory("file-lookup-").FullName;
+        try
+        {
+            var target = Path.Combine(root, "gone.txt");
+            var baseline = Path.Combine(root, "x.expected.txt");
+            var paths = new SnapshotPaths(baseline, Path.Combine(root, "x.actual.txt"));
+            try
+            {
+                File.CreateSymbolicLink(baseline, target);
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                Skip.Test("This process may not create a symbolic link: " + failure.Message);
+            }
+
+            await Assert.That((await SnapshotEvaluator.EvaluateAsync("text\n", paths, SnapshotOptions.Default, acceptModeOverride: false, ct)).Outcome).IsEqualTo(SnapshotMatchOutcome.NoBaseline);
+            await Assert.That((await SnapshotEvaluator.EvaluateAsync("text\n", paths, SnapshotOptions.Default, acceptModeOverride: true, ct)).Outcome).IsEqualTo(SnapshotMatchOutcome.Accepted);
+            await Assert.That((await SnapshotEvaluator.EvaluateAsync("text\n", paths, SnapshotOptions.Default, acceptModeOverride: false, ct)).Outcome).IsEqualTo(SnapshotMatchOutcome.Matched);
+            await Assert.That(new FileInfo(baseline).LinkTarget).IsNull();
+            await Assert.That(File.Exists(target)).IsFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Starts an evaluation without its file, puts the file in its place, and checks that the evaluation finds it. The
+    /// file is written elsewhere first, so that the evaluation never sees a part of it.</summary>
     /// <param name="name">The file's name.</param>
     /// <param name="text">The file's text.</param>
     /// <param name="find">Evaluates the file with the given path, up to the first wait before it returns; whether it found the
@@ -195,11 +229,13 @@ internal sealed class FileLookupTests
         try
         {
             var found = false;
+            var written = Path.Combine(root, "written");
             for (var attempt = 0; attempt < Attempts && !found; attempt++)
             {
                 var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, attempt.ToString(System.Globalization.CultureInfo.InvariantCulture))).FullName, name);
+                await File.WriteAllTextAsync(written, text, ct);
                 var evaluation = find(path);
-                await File.WriteAllTextAsync(path, text, ct);
+                File.Move(written, path);
                 found = await evaluation;
             }
 
