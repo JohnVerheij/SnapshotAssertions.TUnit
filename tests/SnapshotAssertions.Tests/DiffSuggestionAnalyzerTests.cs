@@ -67,6 +67,22 @@ internal sealed class DiffSuggestionAnalyzerTests
         await Assert.That(DiffSuggestionAnalyzer.Analyze($"-order={Id}\n+started\n-took 42ms\n+order={Id}\n+took 42ms\n")).IsEmpty();
     }
 
+    /// <summary>In a diff too, values that changed places on lines that stay count, and lines that only moved do not.</summary>
+    /// <param name="diff">The diff.</param>
+    /// <param name="counts">The number of values that differ, when there is a suggestion.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("-load: 5 ms\n+load: 7 ms\n-save: 7 ms\n+save: 5 ms\n", "4")]
+    [Arguments("-load: 5 ms\n-save: 7 ms\n end\n+save: 7 ms\n+load: 5 ms\n", "")]
+    public async Task DiffWithTheSameValuesInAnotherOrder_CountsOnlyChangedLines(string diff, string counts, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var suggestions = DiffSuggestionAnalyzer.Analyze(diff);
+
+        await Assert.That(string.Join(' ', suggestions.Select(static suggestion => suggestion.Count))).IsEqualTo(counts);
+    }
+
     /// <summary>Of the values on a differing line only those that the other side does not have count, each occurrence.</summary>
     [Test]
     public async Task DiffWithOneSidedValues_CountsOnlyThose(CancellationToken ct)
@@ -97,6 +113,10 @@ internal sealed class DiffSuggestionAnalyzerTests
     [Arguments("fixed 5 ms\nend\n", "fixed 5 ms\nadded 5 ms, 9 ms\n", "elapsed-ms value", 1)]
     [Arguments("fixed 5 ms\nremoved 5 ms, 7 ms\n", "fixed 5 ms\nadded 9 ms\n", "elapsed-ms value", 2)]
     [Arguments("took 5 ms\nwaited 7 ms\nend\n", "took 5 ms\nwaited 8 ms\n", "elapsed-ms value", 2)]
+    [Arguments("load: 5 ms\nwait: 5 ms\nsave: 7 ms\n", "load: 7 ms\nwait: 5 ms\nsave: 5 ms\n", "elapsed-ms value", 4)]
+    [Arguments("a: 5 ms\nb: 7 ms\nc: 9 ms\nend\n", "b: 9 ms\nc: 7 ms\nend\na: 5 ms\n", "elapsed-ms value", 4)]
+    [Arguments("a: 5 ms\nb: 7 ms\nb: 7 ms\nc\n", "c\nb: 7 ms\na: 7 ms\nb: 5 ms\n", "elapsed-ms value", 4)]
+    [Arguments("load: 5 ms\nsave: 7 ms\nmax: 7 ms\n", "new\nload: 7 ms\nsave: 5 ms\nmax: 7 ms\n", "elapsed-ms value", 4)]
     public async Task Compare_ChangedToAValueFromElsewhere_Counts(string expected, string actual, string pattern, int count, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -107,8 +127,9 @@ internal sealed class DiffSuggestionAnalyzerTests
         await Assert.That(suggestion.Count).IsEqualTo(count);
     }
 
-    /// <summary>The values of a line that moved did not change, as long as they keep their order: also when one of the moved
-    /// lines meets an equal one in its new place, and when values go to another line around a line that stays.</summary>
+    /// <summary>The values of lines that only moved did not change: also when they are in another order after that, when one of
+    /// the moved lines meets an equal one in its new place, and when a line has nothing but its value. Neither did values that
+    /// went to another line around a line that stays.</summary>
     /// <param name="expected">The expected text.</param>
     /// <param name="actual">The actual text.</param>
     /// <param name="ct">The test's token.</param>
@@ -117,6 +138,12 @@ internal sealed class DiffSuggestionAnalyzerTests
     [Arguments("first\nsecond\nopen 5 ms\nopen 7 ms\nopen 5 ms\n", "open 5 ms\nopen 7 ms\nopen 5 ms\n")]
     [Arguments("open 5 ms\nopen 7 ms\nopen 5 ms\n", "first\nsecond\nopen 5 ms\nopen 7 ms\nopen 5 ms\n")]
     [Arguments("a: 5 ms\nb: 7 ms\nc\n", "a\nb: 7 ms\nc: 5 ms\n")]
+    [Arguments("a: 5 ms\nb: 7 ms\nc\n", "b: 7 ms\nc\na: 5 ms\n")]
+    [Arguments("b: 7 ms\nc\na: 5 ms\n", "a: 5 ms\nb: 7 ms\nc\n")]
+    [Arguments("a: 5 ms\nb: 7 ms\nc: 9 ms\n", "c: 9 ms\nb: 7 ms\na: 5 ms\n")]
+    [Arguments("a: 5 ms\na: 5 ms\nb: 7 ms\nc\n", "c\nb: 7 ms\na: 5 ms\na: 5 ms\n")]
+    [Arguments("5 ms\n7 ms\n", "7 ms\n5 ms\n")]
+    [Arguments("load:\n  5 ms\nsave:\n  7 ms\n", "load:\n  7 ms\nsave:\n  5 ms\n")]
     public async Task Compare_MovedLine_NotSurfaced(string expected, string actual, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

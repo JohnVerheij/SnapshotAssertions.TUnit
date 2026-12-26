@@ -8,7 +8,7 @@ using SnapshotAssertions;
 namespace SnapshotAssertions.Tests;
 
 /// <summary>
-/// Pins the line-by-line diff renderer's prefix conventions and truncation behavior.
+/// Pins which lines the diff shows, their prefixes, and where it is cut short.
 /// </summary>
 [Category("Smoke")]
 [Timeout(5_000)]
@@ -84,6 +84,8 @@ internal sealed class LineDiffRendererTests
     [Arguments("a\nb\n", "a\rc\r", "expected: LF, actual: CR")]
     [Arguments("a\nb\r\n", "a\nc\n", "expected: mixed line endings, actual: LF")]
     [Arguments("a\r\nb\nc\n", "a\nb\r\nX\n", "expected: mixed line endings, actual: mixed line endings")]
+    [Arguments("a\r\nb\nc\n", "X\na\nb\r\nc\n", "expected: mixed line endings, actual: mixed line endings")]
+    [Arguments("a\nb\nc\r\n", "a\r\nc\n", "expected: mixed line endings, actual: mixed line endings")]
     [Arguments("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n", "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj\r\nk\r\n", "expected: LF, actual: CRLF")]
     public async Task LineEndingsBesidesLines_EmitHint(string expected, string actual, string endings, CancellationToken cancellationToken)
     {
@@ -102,6 +104,8 @@ internal sealed class LineDiffRendererTests
     [Arguments("a\r\nb\r\n", "a\r\nc\r\n")]
     [Arguments("a\r\nb\n", "a\r\nc\nd\n")]
     [Arguments("GET / HTTP/1.1\r\nHost: x\r\n\r\n{\n}\n", "GET / HTTP/1.1\r\nHost: x\r\nAccept: y\r\n\r\n{\n}\n")]
+    [Arguments("a\nb\nc\n", "X\na\nb")]
+    [Arguments("a\nb", "X\na\nb\n")]
     [Arguments("a\nb", "a")]
     [Arguments("a", "a\nb")]
     [Arguments("a", "b")]
@@ -124,6 +128,105 @@ internal sealed class LineDiffRendererTests
 
         await Assert.That(Lf(diff)).IsEqualTo(
             "... (lines 1-43 match)\n line 44\n line 45\n line 46\n-line 47\n+changed\n line 48\n line 49\n line 50\n... (lines 51-92 match)\n");
+    }
+
+    /// <summary>A line that was added or removed is the only difference: the lines after it match. The line numbers are those of
+    /// the expected text.</summary>
+    /// <param name="removed">The line that the actual text does not have, or 0.</param>
+    /// <param name="addedAfter">The line after which the actual text has a new one, or -1.</param>
+    /// <param name="diff">The diff.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(0, 0, "+new\n line 1\n line 2\n line 3\n... (lines 4-20 match)\n")]
+    [Arguments(0, 1, " line 1\n+new\n line 2\n line 3\n line 4\n... (lines 5-20 match)\n")]
+    [Arguments(0, 20, "... (lines 1-17 match)\n line 18\n line 19\n line 20\n+new\n")]
+    [Arguments(1, -1, "-line 1\n line 2\n line 3\n line 4\n... (lines 5-20 match)\n")]
+    [Arguments(10, -1, "... (lines 1-6 match)\n line 7\n line 8\n line 9\n-line 10\n line 11\n line 12\n line 13\n... (lines 14-20 match)\n")]
+    [Arguments(20, -1, "... (lines 1-16 match)\n line 17\n line 18\n line 19\n-line 20\n")]
+    [Arguments(2, 19, " line 1\n-line 2\n line 3\n line 4\n line 5\n... (lines 6-16 match)\n line 17\n line 18\n line 19\n+new\n line 20\n")]
+    public async Task AddedOrRemovedLine_IsTheOnlyDifference(int removed, int addedAfter, string diff, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var expected = Numbered(1, 20);
+        var lines = Enumerable.Range(1, 20).Where(i => i != removed)
+            .SelectMany(i => i == addedAfter ? [$"line {i.ToString(CultureInfo.InvariantCulture)}\n", "new\n"] : new[] { $"line {i.ToString(CultureInfo.InvariantCulture)}\n" });
+        var actual = (addedAfter is 0 ? "new\n" : string.Empty) + string.Concat(lines);
+
+        await Assert.That(Lf(LineDiffRenderer.Render(expected, actual))).IsEqualTo(diff);
+    }
+
+    /// <summary>A line that moved is shown as a removed and an added one, with the lines between them as matching.</summary>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    public async Task MovedLine_IsRemovedAndAdded(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var diff = Lf(LineDiffRenderer.Render(Numbered(1, 1) + "moved\n" + Numbered(3, 14), Numbered(1, 1) + Numbered(3, 14) + "moved\n"));
+
+        await Assert.That(diff).IsEqualTo(
+            " line 1\n-moved\n line 3\n line 4\n line 5\n... (lines 6-11 match)\n line 12\n line 13\n line 14\n+moved\n");
+    }
+
+    /// <summary>A part that does not fit in what earlier differences leave is written in pairs too; one that just fits is
+    /// not.</summary>
+    /// <param name="earlier">How many differing lines come before it.</param>
+    /// <param name="end">The lines from the last matching one on, with a <c>|</c> after each.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(17, " s|-a|-b|+x|")]
+    [Arguments(18, " s|-a|+x|... (truncated; 21 differing line(s) in total, showing first 20)|")]
+    [Arguments(19, " s|-a|... (truncated; 22 differing line(s) in total, showing first 20)|")]
+    public async Task ReplacedPart_AfterOtherDifferences_FitsInWhatIsLeft(int earlier, string end, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var diff = LineDiffRenderer.Render(Numbered(1, earlier) + "s\na\nb\n", "s\nx\n").ReplaceLineEndings("|");
+
+        await Assert.That(diff).EndsWith(end);
+    }
+
+    /// <summary>Lines that were replaced by as many others come in pairs. With more or fewer others the expected lines come
+    /// first.</summary>
+    /// <param name="expected">The expected lines, one character each.</param>
+    /// <param name="actual">The actual lines.</param>
+    /// <param name="diff">The lines of the diff, with a <c>|</c> after each.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments("abcd", "axyd", " a|-b|+x|-c|+y| d|")]
+    [Arguments("abcd", "axd", " a|-b|-c|+x| d|")]
+    [Arguments("a1d", "axyd", " a|-1|+x|+y| d|")]
+    [Arguments("12", "21", "-1| 2|+1|")]
+    public async Task ReplacedLines_ComeInPairsWhenThereAreAsMany(string expected, string actual, string diff, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var rendered = LineDiffRenderer.Render(string.Join('\n', expected.ToCharArray()), string.Join('\n', actual.ToCharArray()));
+
+        await Assert.That(rendered.ReplaceLineEndings("|")).IsEqualTo(diff);
+    }
+
+    /// <summary>A replaced part that does not fit shows lines of both sides; one that just fits shows the expected lines
+    /// first.</summary>
+    /// <param name="expectedCount">How many lines the expected text has.</param>
+    /// <param name="actualCount">How many other lines the actual text has.</param>
+    /// <param name="start">How the diff starts.</param>
+    /// <param name="end">How it ends.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(11, 9, "-line 1\n-line 2\n", "-line 11\n+x1\n+x2\n+x3\n+x4\n+x5\n+x6\n+x7\n+x8\n+x9\n")]
+    [Arguments(12, 9, "-line 1\n+x1\n-line 2\n+x2\n", "-line 9\n+x9\n-line 10\n-line 11\n... (truncated; 21 differing line(s) in total, showing first 20)\n")]
+    [Arguments(9, 12, "-line 1\n+x1\n-line 2\n+x2\n", "-line 9\n+x9\n+x10\n+x11\n... (truncated; 21 differing line(s) in total, showing first 20)\n")]
+    [Arguments(500, 3, "-line 1\n+x1\n-line 2\n+x2\n-line 3\n+x3\n-line 4\n-line 5\n", "-line 17\n... (truncated; 503 differing line(s) in total, showing first 20)\n")]
+    public async Task ReplacedPart_ThatDoesNotFit_ShowsBothSides(int expectedCount, int actualCount, string start, string end, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var actual = string.Concat(Enumerable.Range(1, actualCount).Select(static i => $"x{i.ToString(CultureInfo.InvariantCulture)}\n"));
+
+        var diff = Lf(LineDiffRenderer.Render(Numbered(1, expectedCount), actual));
+
+        await Assert.That(diff).StartsWith(start);
+        await Assert.That(diff).EndsWith(end);
     }
 
     /// <summary>Lines between two differences are left out from the second on that is further than three lines from both: the
@@ -219,9 +322,7 @@ internal sealed class LineDiffRendererTests
     }
 
     /// <summary>Expected has more lines than actual: trailing expected-only lines render with
-    /// a <c>-</c> prefix and no matching <c>+</c> line. Pins the <c>hasActual = false</c> ternary
-    /// branch in <c>AccumulateDifferingTotal</c> and the <c>if (hasActual)</c> false branch in
-    /// <c>EmitDifferingPair</c>.</summary>
+    /// a <c>-</c> prefix and no matching <c>+</c> line.</summary>
     [Test]
     public async Task ExpectedLongerThanActual_TrailingExpectedLinesEmitMinusOnly(CancellationToken cancellationToken)
     {
@@ -235,9 +336,7 @@ internal sealed class LineDiffRendererTests
     }
 
     /// <summary>Actual has more lines than expected: trailing actual-only lines render with a
-    /// <c>+</c> prefix and no matching <c>-</c> line. Pins the <c>hasExpected = false</c>
-    /// ternary branch and the <c>if (hasExpected && ...)</c> short-circuit-false path in
-    /// <c>EmitDifferingPair</c>.</summary>
+    /// <c>+</c> prefix and no matching <c>-</c> line.</summary>
     [Test]
     public async Task ActualLongerThanExpected_TrailingActualLinesEmitPlusOnly(CancellationToken cancellationToken)
     {

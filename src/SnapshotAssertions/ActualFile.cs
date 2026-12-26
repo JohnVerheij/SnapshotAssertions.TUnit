@@ -12,7 +12,8 @@ namespace SnapshotAssertions;
 /// The actual file of a snapshot: a test that fails writes it, and a test that passes deletes it, unless the message of a
 /// failing test points to it. Tests can share one: two tests with the same snapshot name, or two target frameworks with the
 /// same path. So it stays while a test of this run that failed on it has not passed since, and when another process wrote it
-/// after this one started. The next run in which the snapshot matches deletes it.
+/// after this one started, except when that happens between the look at an older file and its delete. The next run in which the
+/// snapshot matches deletes it.
 /// </summary>
 internal sealed class ActualFile
 {

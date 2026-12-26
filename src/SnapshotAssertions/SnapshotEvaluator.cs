@@ -21,7 +21,7 @@ namespace SnapshotAssertions;
 /// the returned <see cref="SnapshotResult"/> into their framework's pass/fail vocabulary.
 /// <para>
 /// A match deletes an actual file that was written before this process started. A later one stays, as the message of a failed
-/// comparison can point to it.
+/// comparison can point to it, except when another process writes the file at the very moment of that delete.
 /// </para>
 /// </remarks>
 public static class SnapshotEvaluator
@@ -183,7 +183,7 @@ public static class SnapshotEvaluator
     }
 
     /// <summary>
-    /// Renders the failure diff for a mismatch, with the scrubber suggestions: the line-by-line view of the two normalized
+    /// Renders the failure diff for a mismatch, with the scrubber suggestions: the line view of the two normalized
     /// forms, followed by the trailing-newline policy hint when a
     /// <see cref="SnapshotTrailingNewline.Forbidden"/> violation is a reason the comparison failed.
     /// The line view alone can show no difference in that case (both sides end with a

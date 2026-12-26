@@ -169,6 +169,24 @@ internal sealed class DocumentBlockEvaluatorTests
             .And.Contains("\n... (lines 3-4 match)\n c\n d\n e\n-f\n+x\n");
     }
 
+    /// <summary>The line numbers after an added or a removed line are still those of the document.</summary>
+    /// <param name="actual">The actual block.</param>
+    /// <param name="diff">The diff.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments("new\na\nb\nc\nd\ne\n", "+new\n a\n b\n c\n... (lines 6-7 match)\n")]
+    [Arguments("b\nc\nd\ne\n", "-a\n b\n c\n d\n e\n")]
+    public async Task Mismatch_AddedOrRemovedLine_NumbersTheLinesOfTheDocument(string actual, string diff, CancellationToken cancellationToken)
+    {
+        var path = await CreateDocumentAsync($"# Title\n{Begin}\na\nb\nc\nd\ne\n{End}\n", cancellationToken);
+
+        var result = await DocumentBlockEvaluator.EvaluateAsync(actual, path, Begin, End, false, cancellationToken);
+
+        await Assert.That(Lf(result.Describe()))
+            .Contains($"{path}:3 (the first difference)")
+            .And.Contains($"\n\n{diff}\n");
+    }
+
     /// <summary>An actual block that extends the document's block differs at the end marker's line, where its next line
     /// would go; a shorter one at its own end.</summary>
     [Test]

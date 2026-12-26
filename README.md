@@ -189,9 +189,10 @@ await Assert.That(payload).MatchesSnapshotFile("contract/v1/payload.expected.txt
 - `.expected.txt`: the committed baseline. Diffed against actual output on every test run.
 - `.actual.txt`: transient diff output, written next to the expected file when the actual content does not match. Gitignored; never commit.
   It stays while the message of a failing test of the run points to it, also when another test with the same snapshot name
-  passes. A retry of the test that passes deletes it, and so does the next run in which the snapshot matches. When two
-  target frameworks share the path, each is a run of its own: the one that passes deletes a file that was written before it
-  started. A direct call of `SnapshotEvaluator` does not know which test it is for, so what it wrote stays until the next run.
+  passes. A retry of the test that passes deletes it when no other failing test needs it, and so does the next run in which
+  the snapshot matches. When two target frameworks share the path, each is a run of its own: the one that passes deletes a
+  file that was written before it started and leaves a later one, except when the other run writes the file at the very moment
+  of that delete. A direct call of `SnapshotEvaluator` does not know which test it is for, so what it wrote stays until the next run.
 
 With a custom path ending in `.expected.txt` (exact case), the actual file is the matching `.actual.txt`. For any other
 extension, `.actual` is inserted before it: `payload.json` gets `payload.actual.json`, and `frame.golden.txt` gets
@@ -407,7 +408,7 @@ public async Task Wire_frame_keeps_its_crlf_line_endings()
 
 Under `Ordinal` a mismatch in line endings alone shows no line with a `-` or a `+` and ends with a hint that names each
 side's endings (`expected: LF, actual: CRLF`). When lines differ as well, the hint is there if the texts use other kinds of
-endings, or if a line that is the same in the same place has another one.
+endings, or if a matching line has another one.
 `NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode` property; the enum's own default value,
 `default(SnapshotLineEndingMode)`, is still `Ordinal`.
 
@@ -712,9 +713,15 @@ project directory and that folder still exists (the package's build targets reco
 The diff uses unified-diff-style prefixes:
 
 - ` ` (space): context line; same in both. Up to three of them are shown before and after a difference, and the
-  numbers of the others: `... (lines 1-42 match)`. A single other line is shown itself
+  numbers of the others in the expected baseline: `... (lines 1-42 match)`. A single other line is shown itself
 - `-`: present in expected baseline only
 - `+`: present in actual content only
+
+A line that was added or removed is one difference: the lines after it still match *(v0.12.0+)*. A line that moved is shown as
+a removed and an added one. Lines that were replaced by as many others come in pairs, each `-` line with the `+` line in its
+place; with more or fewer others the `-` lines come first, unless they do not all fit in the diff. Only when more than 1,000
+lines in total have to be removed and added are the lines compared by their place, apart from the same ones at the start and
+the end.
 
 For very large diffs (more than 20 differing lines), the output is truncated with a
 count-summary footer indicating the total number of differing lines.
@@ -1352,7 +1359,7 @@ The composed bundle shares a single `SnapshotScrubberState`, so recurring values
 
 **Smart-diff suggestions in failure messages (v0.4.0):**
 
-When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count *(v0.12.0+)*. A pattern brings a suggestion when the actual text has a value of it that the expected text does not have, or, when both texts have as many values of it, when one is in the place of another on the lines that differ, such as after two elapsed times changed places. It brings none when both texts have the same values in the same order, as when only the text around a GUID changed or its line moved, nor when the actual text has no new value but more or fewer of them. Next to a new value, one that the other text has somewhere else is not in the number:
+When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count *(v0.12.0+)*. A pattern brings a suggestion when the actual text has a value of it that the expected text does not have, or, when both texts have as many values of it, when one is in the place of another on the lines that differ, such as after the times of `load: 5 ms` and `save: 7 ms` changed places. It brings none when both texts have the same values in the same order, as when only the text around a GUID changed, when lines only moved, or when the actual text has no new value but more or fewer of them. Next to a new value, one that the other text has somewhere else is not in the number:
 
 ```text
 Snapshot did not match the baseline.
@@ -1773,7 +1780,7 @@ or package is wired too, because the targets ship under `buildTransitive/`, unle
 This happens only in a test that compares line endings (`LineEndingMode = SnapshotLineEndingMode.Ordinal`); by default
 they are not compared. Before 0.12.0 `Ordinal` was the default.
 
-Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines, because the line-by-line view does not show line endings. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
+Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines, because the line view does not show line endings. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
 
 **Cause:** the baseline was checked out or saved with CRLF line endings (a Windows default), but the test produces LF,
 or the other way round.
