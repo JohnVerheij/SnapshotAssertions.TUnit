@@ -32,8 +32,9 @@ public static class LineDiffRenderer
     private const int ContextLines = 3;
 
     /// <summary>Renders a line-by-line diff between <paramref name="expected"/> and <paramref name="actual"/>. A final line
-    /// break that both have is not shown as an empty last line. When the line endings differ, a last line says so and names
-    /// those of each side, as the lines do not show them.</summary>
+    /// break that both have is not shown as an empty last line. When the texts use other kinds of line endings, or a line that
+    /// is the same in the same place has another one, a last line says so and names those of each side, as the lines do not
+    /// show them.</summary>
     /// <param name="expected">The expected baseline content.</param>
     /// <param name="actual">The actual content produced by the test.</param>
     /// <returns>A multi-line diff string, with each line prefixed by <c> </c> (context),
