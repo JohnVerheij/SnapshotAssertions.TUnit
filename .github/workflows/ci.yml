@@ -27,6 +27,7 @@ jobs:
         build/SnapshotAssertions.TUnit.targets
         buildTransitive/SnapshotAssertions.TUnit.targets
       readme-samples: enforce
+      test-macos-arm64: true   # the package has code for macOS: access lists and links
     permissions:
       contents: read
       id-token: write   # Codecov upload through OIDC

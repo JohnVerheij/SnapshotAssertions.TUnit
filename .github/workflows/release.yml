@@ -26,6 +26,7 @@ jobs:
         build/SnapshotAssertions.TUnit.targets
         buildTransitive/SnapshotAssertions.TUnit.targets
       readme-samples: enforce
+      test-macos-arm64: true   # the package has code for macOS: access lists and links
       release: true
     permissions:
       contents: read
@@ -38,7 +39,7 @@ jobs:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30   # when GitHub is busy, each of the seven reads of the tag check can take almost three minutes
     permissions:
       contents: write       # GitHub release
       id-token: write       # NuGet Trusted Publishing and Sigstore signing
