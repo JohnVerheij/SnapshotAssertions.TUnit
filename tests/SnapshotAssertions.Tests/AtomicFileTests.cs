@@ -780,8 +780,10 @@ internal sealed class AtomicFileTests
                 PrivateRules(path);
             }
 
+            // Only a baseline can be a link, and accept mode replaces a baseline whatever it holds.
+            var replacing = link ? null : "old"u8.ToArray();
             var openAtAttempts = new List<bool>();
-            await ReplaceAsync(path, replacing: "old"u8.ToArray(), created: null, move: (source, target) =>
+            await ReplaceAsync(path, replacing, created: null, move: (source, target) =>
             {
                 if (OperatingSystem.IsWindows() && openAtAttempts.Count is 0)
                 {

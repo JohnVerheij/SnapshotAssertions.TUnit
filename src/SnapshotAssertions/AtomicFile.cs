@@ -25,6 +25,9 @@ internal static class AtomicFile
     /// and then try again as two processes do.</summary>
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Turns = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Moves a file, the first path, over another one or to the path of a new one, the second.</summary>
+    private static readonly Action<string, string> MoveOver = static (source, target) => File.Move(source, target, overwrite: true);
+
     /// <summary>Writes a file atomically, keeping who can read it.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="bytes">The file's new bytes.</param>
@@ -85,11 +88,6 @@ internal static class AtomicFile
                 turn.Release();
         }
     }
-
-    /// <summary>Moves a file over another one.</summary>
-    /// <param name="source">The file to move.</param>
-    /// <param name="target">The file it replaces, or the path of a new one.</param>
-    private static void MoveOver(string source, string target) => File.Move(source, target, overwrite: true);
 
     /// <summary>Returns the file that a link leads to in the end, or the file itself when it is not a link.</summary>
     /// <param name="path">The file.</param>
