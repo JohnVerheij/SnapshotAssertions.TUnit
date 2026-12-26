@@ -511,6 +511,44 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         }
     }
 
+    /// <summary>The delete of an old file waits for its turn, and then leaves the file that another evaluation wrote in its
+    /// place: the failure message of that test points to it.</summary>
+    /// <param name="replaced">Whether the file is replaced while the delete waits.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Delete_WaitedForItsTurn_LeavesANewFile(bool replaced, CancellationToken cancellationToken)
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            using var release = new SemaphoreSlim(0);
+            var path = Path.Combine(directory, "shared.actual.txt");
+            await File.WriteAllTextAsync(path, "old", cancellationToken);
+            File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch.AddYears(50));
+
+            var before = AtomicFile.InTurnAsync(
+                path,
+                async token =>
+                {
+                    await release.WaitAsync(token);
+                    if (replaced)
+                        await File.WriteAllTextAsync(path, "new", token);
+                },
+                cancellationToken);
+            var delete = AtomicFile.DeleteIfExistsAsync(path, cancellationToken);
+            release.Release();
+            await Task.WhenAll(before, delete);
+
+            await Assert.That(File.Exists(path)).IsEqualTo(replaced);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>A change of another file does not wait.</summary>
     /// <param name="cancellationToken">The test's token.</param>
     [Test]
@@ -563,7 +601,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
 
     /// <summary>On a file that cannot be written, the changes that waited while three others failed go ahead together, instead
     /// of failing one after the other. A canceled change does not count, nor does a failure before a change asked for its
-    /// turn.</summary>
+    /// turn, and the count starts again at a change that is made.</summary>
     /// <param name="cancellationToken">The test's token.</param>
     [Test]
     public async Task Change_FileThatCannotBeWritten_WaitingOnesGoTogether(CancellationToken cancellationToken)
@@ -572,6 +610,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         var readOnly = new UnauthorizedAccessException("read-only");
 
         await Assert.That(await LastOneWaitsAsync([inUse, readOnly, new OperationCanceledException()], expected: true)).IsTrue();
+        await Assert.That(await LastOneWaitsAsync([inUse, readOnly, null, inUse], expected: true)).IsTrue();
         await Assert.That(await LastOneWaitsAsync([inUse, readOnly, readOnly], expected: false)).IsFalse();
 
         var name = Guid.NewGuid().ToString("N");
@@ -585,15 +624,20 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         release.Release();
         await Task.WhenAll(before, next);
 
-        // Four or more changes wait for the first one: those that fail, one that holds its turn, and the last.
-        async Task<bool> LastOneWaitsAsync(Exception[] failures, bool expected)
+        // One change failed before. The others wait for the first one, which is made: those that fail (or are made: null), one
+        // that holds its turn, and the last.
+        async Task<bool> LastOneWaitsAsync(Exception?[] failures, bool expected)
         {
             var shared = Guid.NewGuid().ToString("N");
             using var start = new SemaphoreSlim(0);
             using var started = new SemaphoreSlim(0);
             using var end = new SemaphoreSlim(0);
+            await Assert.That(async () => await AtomicFile.InTurnAsync(shared, _ => Task.FromException(inUse), cancellationToken)).Throws<IOException>();
             var first = AtomicFile.InTurnAsync(shared, start.WaitAsync, cancellationToken);
-            var failed = Task.WhenAll(failures.Select(failure => AtomicFile.InTurnAsync(shared, _ => Task.FromException(failure), cancellationToken)).ToArray());
+            var failed = Task.WhenAll(failures.Select(failure => AtomicFile.InTurnAsync(
+                shared,
+                _ => failure is null ? Task.CompletedTask : Task.FromException(failure),
+                cancellationToken)).ToArray());
             var holder = AtomicFile.InTurnAsync(shared, async token =>
             {
                 started.Release();
@@ -608,7 +652,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
             end.Release();
             await Task.WhenAll(first, holder, last);
             await Task.WhenAny(failed);
-            await Assert.That(failed.Exception?.InnerExceptions.Count).IsEqualTo(failures.Count(static failure => failure is not OperationCanceledException));
+            await Assert.That(failed.Exception?.InnerExceptions.Count).IsEqualTo(failures.Count(static failure => failure is IOException or UnauthorizedAccessException));
             return waited;
         }
     }

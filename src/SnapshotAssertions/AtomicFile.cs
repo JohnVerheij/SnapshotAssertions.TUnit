@@ -58,14 +58,19 @@ internal static class AtomicFile
     internal static Task WriteNewAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         => InTurnAsync(path, new AtomicWrite(path, bytes, keepAccess: false, replacing: null, created: null, MoveOver).RunAsync, cancellationToken);
 
-    /// <summary>Deletes a file when it is there, trying again while another evaluation replaces it.</summary>
+    /// <summary>Deletes a file when it is there, trying again while it is in use. A file that another evaluation writes in its
+    /// place meanwhile stays: the failure message of that test points to it.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="cancellationToken">A token to cancel the delete.</param>
-    /// <returns>A task that completes when there is no file.</returns>
+    /// <returns>A task that completes when the file that was there is gone.</returns>
     internal static Task DeleteIfExistsAsync(string path, CancellationToken cancellationToken)
-        => File.Exists(path)
-            ? InTurnAsync(path, token => SnapshotEvaluator.RetryTransientAsync(() => File.Delete(path), path, token), cancellationToken)
-            : Task.CompletedTask;
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists)
+            return Task.CompletedTask;
+        var written = file.LastWriteTimeUtc;
+        return InTurnAsync(path, token => SnapshotEvaluator.RetryTransientAsync(() => DeleteUnchanged(path, written), path, token), cancellationToken);
+    }
 
     /// <summary>Runs a change of a file once the changes of that file that started earlier in this process are done.</summary>
     /// <param name="path">The full path of the file.</param>
@@ -78,7 +83,7 @@ internal static class AtomicFile
         var turn = Turns.GetOrAdd(Path.GetFullPath(path), static _ => new Turn());
         var failuresBefore = turn.Failures;
         await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
-        var together = turn.Failures - failuresBefore >= MostFailuresInARow;
+        var together = turn.FailuresInARowSince(failuresBefore) >= MostFailuresInARow;
         if (together)
             turn.Release();
         try
@@ -103,17 +108,35 @@ internal static class AtomicFile
     /// <returns>The path of the file whose access counts.</returns>
     internal static string TargetOf(string path) => File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
 
+    /// <summary>Deletes a file, unless it was written since or is gone.</summary>
+    /// <param name="path">The full path of the file.</param>
+    /// <param name="written">When the file to delete was last written (UTC).</param>
+    private static void DeleteUnchanged(string path, DateTime written)
+    {
+        if (File.GetLastWriteTimeUtc(path) == written)
+            File.Delete(path);
+    }
+
     /// <summary>The turn of one file: a change waits for it, and releases it when it is done.</summary>
     private sealed class Turn() : SemaphoreSlim(1, 1)
     {
         /// <summary>The value of <see cref="Failures"/>.</summary>
-        private int _failures;
+        private long _failures;
 
-        /// <summary>How many changes failed since the last one that was made.</summary>
-        public int Failures => Volatile.Read(ref _failures);
+        /// <summary>What <see cref="Failures"/> was when a change was last made.</summary>
+        private long _failuresWhenMade;
+
+        /// <summary>How many changes failed. It only goes up, so that a change can count those that failed while it
+        /// waited.</summary>
+        public long Failures => Volatile.Read(ref _failures);
+
+        /// <summary>Returns how many of the changes since a moment failed after the last one that was made.</summary>
+        /// <param name="failures">What <see cref="Failures"/> was at that moment.</param>
+        /// <returns>The number of failures in a row.</returns>
+        public long FailuresInARowSince(long failures) => Failures - Math.Max(failures, Volatile.Read(ref _failuresWhenMade));
 
         /// <summary>Notes that a change was made.</summary>
-        public void ChangeMade() => Volatile.Write(ref _failures, 0);
+        public void ChangeMade() => Volatile.Write(ref _failuresWhenMade, Failures);
 
         /// <summary>Notes that a change failed.</summary>
         public void ChangeFailed() => Interlocked.Increment(ref _failures);
