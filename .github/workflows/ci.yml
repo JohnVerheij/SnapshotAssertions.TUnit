@@ -20,7 +20,7 @@ jobs:
     # Shared family CI: build, tests with coverage, license gate, pack, smoke test against the packed
     # package, Native AOT gate. See https://github.com/JohnVerheij/assertions-ci for the inputs and the
     # repository contract.
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@cd00ff4da9ba37c056bfac3d5a44a7bddbb47b46 # v1.15.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@46a4e6d9a5576d077792c22d0ca2ffb074806e88 # v2.0.0
     with:
       package: SnapshotAssertions
       expected-package-files: |
@@ -35,6 +35,6 @@ jobs:
     # Submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency
     # graph, so Dependabot alerts see the real versions. Pushes to main only.
     if: github.event_name == 'push'
-    uses: JohnVerheij/assertions-ci/.github/workflows/dependency-graph.yml@cd00ff4da9ba37c056bfac3d5a44a7bddbb47b46 # v1.15.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/dependency-graph.yml@46a4e6d9a5576d077792c22d0ca2ffb074806e88 # v2.0.0
     permissions:
       contents: write   # dependency submission API; the detect job itself only reads

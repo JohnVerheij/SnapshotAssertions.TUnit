@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   zizmor:
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-zizmor.yml@cd00ff4da9ba37c056bfac3d5a44a7bddbb47b46 # v1.15.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-zizmor.yml@46a4e6d9a5576d077792c22d0ca2ffb074806e88 # v2.0.0
     permissions:
       contents: read   # checkout only
       actions: read    # zizmor reads workflow metadata of the repository
