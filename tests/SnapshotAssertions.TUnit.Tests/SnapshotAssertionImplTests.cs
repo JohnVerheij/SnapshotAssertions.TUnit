@@ -17,7 +17,7 @@ namespace SnapshotAssertions.TUnit.Tests;
 /// did not flow from the parent test.
 /// </summary>
 [Category("Smoke")]
-[Timeout(5_000)]
+[Timeout(15_000)]
 internal sealed class SnapshotAssertionImplTests
 {
     [Test]

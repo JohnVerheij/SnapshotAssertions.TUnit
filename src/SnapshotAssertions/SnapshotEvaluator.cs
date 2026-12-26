@@ -47,8 +47,8 @@ public static class SnapshotEvaluator
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
     /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
-    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline that was deleted or whose
-    /// access kept changing while it was written.</exception>
+    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline whose access kept changing
+    /// while it was written. One that was deleted meanwhile does too, on Windows after about a tenth of a second.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
     /// same retries; its message names the file. Or, in accept mode on Windows, the new file cannot get the baseline's access
     /// rules, which fails at once.</exception>
@@ -59,7 +59,7 @@ public static class SnapshotEvaluator
         SnapshotPaths paths,
         SnapshotOptions options,
         CancellationToken cancellationToken = default)
-        => EvaluateAsync(actualContent, paths, options, acceptModeOverride: null, cancellationToken);
+        => EvaluateAsync(actualContent, paths, options, acceptModeOverride: null, test: null, cancellationToken);
 
     /// <summary>
     /// Compares <paramref name="actualContent"/> against the baseline at
@@ -84,19 +84,38 @@ public static class SnapshotEvaluator
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="IOException">A file operation failed. A sharing failure is retried for about one to two seconds
     /// first and then thrown again with the file in its message. A missing file or directory, a path that is too long
-    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline that was deleted or whose
-    /// access kept changing while it was written.</exception>
+    /// and a missing drive fail at once with their own exception, as does, in accept mode, a baseline whose access kept changing
+    /// while it was written. One that was deleted meanwhile does too, on Windows after about a tenth of a second.</exception>
     /// <exception cref="UnauthorizedAccessException">An access denial, such as a read-only baseline, that outlasted the
     /// same retries; its message names the file. Or, in accept mode on Windows, the new file cannot get the baseline's access
     /// rules, which fails at once.</exception>
     /// <exception cref="System.Text.EncoderFallbackException">A snapshot file is written (a baseline in accept mode, or the
     /// <c>.actual</c> file of a mismatch) with text that holds half a surrogate pair, which UTF-8 cannot hold.</exception>
-    public static async Task<SnapshotResult> EvaluateAsync(
+    public static Task<SnapshotResult> EvaluateAsync(
         string actualContent,
         SnapshotPaths paths,
         SnapshotOptions options,
         bool? acceptModeOverride,
         CancellationToken cancellationToken = default)
+        => EvaluateAsync(actualContent, paths, options, acceptModeOverride, test: null, cancellationToken);
+
+    /// <summary>Compares like the public overloads, for a caller that knows which test it is for: the actual file of a test
+    /// that failed goes when that test passes after all, such as on a retry, and no other test deletes it in this run.</summary>
+    /// <param name="actualContent">The string produced by the test.</param>
+    /// <param name="paths">The expected and actual file paths.</param>
+    /// <param name="options">The comparison options.</param>
+    /// <param name="acceptModeOverride">Override for accept-mode detection, or <see langword="null"/>.</param>
+    /// <param name="test">The ID of the test, the same one for each of its attempts, or <see langword="null"/> when it is not
+    /// known.</param>
+    /// <param name="cancellationToken">Cancellation token propagated to the underlying file IO.</param>
+    /// <returns>The comparison outcome.</returns>
+    internal static async Task<SnapshotResult> EvaluateAsync(
+        string actualContent,
+        SnapshotPaths paths,
+        SnapshotOptions options,
+        bool? acceptModeOverride,
+        string? test,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(actualContent);
         ArgumentNullException.ThrowIfNull(options);
@@ -131,85 +150,89 @@ public static class SnapshotEvaluator
         // how Verify scrubs before writing its .received file.
         var normalizedActual = SnapshotComparer.NormalizeForWrite(actualContent, options);
 
-        if (!File.Exists(expectedPath))
+        var expectedContent = await FileLookup.FindAsync(
+            async () => File.Exists(expectedPath) ? await BaselineReader.ReadAsync(expectedPath, options.BomHandling, cancellationToken).ConfigureAwait(false) : null,
+            acceptMode ? 1 : FileLookup.Looks,
+            cancellationToken).ConfigureAwait(false);
+        if (expectedContent is null)
         {
             if (acceptMode)
-                return await AcceptAsync(expectedPath, actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
+                return await AcceptAsync(paths, normalizedActual, test, cancellationToken).ConfigureAwait(false);
 
-            await WriteActualAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
+            await WriteActualAsync(actualPath, normalizedActual, test, cancellationToken).ConfigureAwait(false);
             return SnapshotResult.NoBaseline(expectedPath, actualPath);
         }
 
-        var expectedContent = await BaselineReader.ReadAsync(expectedPath, options.BomHandling, cancellationToken).ConfigureAwait(false);
-
         if (SnapshotComparer.AreEqual(actualContent, expectedContent, options))
         {
-            await DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
+            await ActualFile.DeleteAsync(actualPath, test, cancellationToken).ConfigureAwait(false);
             return SnapshotResult.Matched(expectedPath);
         }
 
         if (acceptMode)
-            return await AcceptAsync(expectedPath, actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
+            return await AcceptAsync(paths, normalizedActual, test, cancellationToken).ConfigureAwait(false);
 
-        await WriteActualAsync(actualPath, normalizedActual, cancellationToken).ConfigureAwait(false);
+        await WriteActualAsync(actualPath, normalizedActual, test, cancellationToken).ConfigureAwait(false);
 
         var diff = RenderMismatchDiff(expectedContent, normalizedActual, options);
         return SnapshotResult.Mismatched(expectedPath, actualPath, diff);
     }
 
     /// <summary>
-    /// Renders the failure diff for a mismatch: the line-by-line view of the two normalized forms,
-    /// followed by the trailing-newline policy hint when a
+    /// Renders the failure diff for a mismatch, with the scrubber suggestions: the line-by-line view of the two normalized
+    /// forms, followed by the trailing-newline policy hint when a
     /// <see cref="SnapshotTrailingNewline.Forbidden"/> violation is a reason the comparison failed.
-    /// The line view alone can show every line as context in that case (both sides end with a
+    /// The line view alone can show no difference in that case (both sides end with a
     /// newline and are otherwise identical), so the hint names the cause explicitly. The renderer's
-    /// output is newline-terminated whenever it emitted anything, and a violation implies at least
-    /// one non-empty side, so the hint always starts on its own line.
+    /// output is newline-terminated whenever it emitted anything, so the hint always starts on its own line.
     /// </summary>
     /// <param name="expectedContent">The raw expected baseline content as read from disk.</param>
     /// <param name="normalizedActual">The already-normalized actual content.</param>
     /// <param name="options">The comparison options.</param>
-    /// <returns>The rendered diff text for <see cref="SnapshotResult.Mismatched"/>.</returns>
-    internal static string RenderMismatchDiff(string expectedContent, string normalizedActual, SnapshotOptions options)
+    /// <returns>The rendered diff and its suggestions.</returns>
+    internal static MismatchDiff RenderMismatchDiff(string expectedContent, string normalizedActual, SnapshotOptions options)
     {
         var normalizedExpected = SnapshotComparer.NormalizeForWrite(expectedContent, options);
         var diff = LineDiffRenderer.Render(normalizedExpected, normalizedActual);
         var policyViolation = SnapshotComparer.DescribeTrailingNewlineViolation(normalizedActual, normalizedExpected, options);
-        return policyViolation is null ? diff : diff + policyViolation + Environment.NewLine;
+        return new MismatchDiff(
+            policyViolation is null ? diff : diff + policyViolation + Environment.NewLine,
+            DiffSuggestionWriter.Render(DiffSuggestionAnalyzer.Compare(normalizedExpected, normalizedActual)));
     }
 
     /// <summary>
     /// Writes <paramref name="normalizedContent"/> over the expected baseline (accept-mode),
-    /// removes any stale actual sibling, and returns an <see cref="SnapshotResult.Accepted"/>
+    /// removes an actual sibling that no failing test needs, and returns an <see cref="SnapshotResult.Accepted"/>
     /// result. The content is already normalized by the caller so the persisted baseline
     /// matches the form the comparison reads back.
     /// </summary>
-    /// <param name="expectedPath">The expected baseline path to overwrite.</param>
-    /// <param name="actualPath">The actual sibling path to delete if present.</param>
+    /// <param name="paths">The expected baseline to overwrite and the actual sibling to delete if present.</param>
     /// <param name="normalizedContent">The normalized content to persist.</param>
+    /// <param name="test">The ID of the test, or <see langword="null"/> when it is not known.</param>
     /// <param name="cancellationToken">Cancellation token propagated to the file IO.</param>
-    /// <returns>An accepted result for <paramref name="expectedPath"/>.</returns>
+    /// <returns>An accepted result for the expected path.</returns>
     private static async Task<SnapshotResult> AcceptAsync(
-        string expectedPath,
-        string actualPath,
+        SnapshotPaths paths,
         string normalizedContent,
+        string? test,
         CancellationToken cancellationToken)
     {
-        await AtomicFile.WriteAsync(expectedPath, Utf8WithoutBom.GetBytes(normalizedContent), cancellationToken).ConfigureAwait(false);
-        await DeleteIfExistsAsync(actualPath, cancellationToken).ConfigureAwait(false);
-        return SnapshotResult.Accepted(expectedPath);
+        await AtomicFile.WriteAsync(paths.ExpectedFilePath, Utf8WithoutBom.GetBytes(normalizedContent), cancellationToken).ConfigureAwait(false);
+        await ActualFile.DeleteAsync(paths.ActualFilePath, test, cancellationToken).ConfigureAwait(false);
+        return SnapshotResult.Accepted(paths.ExpectedFilePath);
     }
 
     /// <summary>Writes the actual output of a failing test atomically, as UTF-8 without a byte order mark. It is a new file
-    /// each time, as the one of an earlier run is deleted once the test passes: so a test also reports its result when a new
+    /// each time, as the one of an earlier run is deleted when the test passes: so a test also reports its result when a new
     /// file cannot get the access rules of that one. One that cannot be replaced, such as a read-only file on Windows, fails
     /// the test with the reason.</summary>
     /// <param name="path">The full path of the file.</param>
     /// <param name="content">The file's new text.</param>
+    /// <param name="test">The ID of the test, or <see langword="null"/> when it is not known.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task that completes when the file is written.</returns>
-    private static Task WriteActualAsync(string path, string content, CancellationToken cancellationToken)
-        => AtomicFile.WriteNewAsync(path, Utf8WithoutBom.GetBytes(content), cancellationToken);
+    private static Task WriteActualAsync(string path, string content, string? test, CancellationToken cancellationToken)
+        => ActualFile.WriteAsync(path, Utf8WithoutBom.GetBytes(content), test, cancellationToken);
 
     private static void EnsureDirectoryExists(string filePath)
     {
@@ -217,16 +240,6 @@ public static class SnapshotEvaluator
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
     }
-
-    private static Task DeleteIfExistsAsync(string path, CancellationToken cancellationToken)
-        => RetryTransientAsync(
-            () =>
-            {
-                if (File.Exists(path))
-                    File.Delete(path);
-            },
-            path,
-            cancellationToken);
 
     /// <summary>
     /// Runs a file operation on <paramref name="path"/> and repeats it when it fails because another evaluation of the

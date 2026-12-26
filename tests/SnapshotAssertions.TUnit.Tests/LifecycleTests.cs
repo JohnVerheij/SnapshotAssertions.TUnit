@@ -92,6 +92,21 @@ internal sealed class LifecycleTests : IAsyncInitializer
         await Assert.That(File.Exists(paths.ActualFilePath)).IsFalse();
     }
 
+    /// <summary>A test that passes leaves the actual file that something else wrote in this run: the message of another failing
+    /// test can point to it.</summary>
+    [Test]
+    public async Task Pass_ActualFileOfAnotherEvaluation_Stays(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var paths = SnapshotFileResolver.ResolveByName(Directory_, nameof(Pass_ActualFileOfAnotherEvaluation_Stays));
+        await File.WriteAllTextAsync(paths.ExpectedFilePath, "same\n", cancellationToken);
+        _ = await SnapshotEvaluator.EvaluateAsync("other\n", paths, SnapshotOptions.Default, acceptModeOverride: false, cancellationToken);
+
+        await Assert.That("same\n").MatchesSnapshot().AtPath(paths.ExpectedFilePath);
+
+        await Assert.That(File.Exists(paths.ActualFilePath)).IsTrue();
+    }
+
     /// <summary>Repeated runs of one test all match the same baseline and leave no actual file.</summary>
     [Test]
     [Repeat(3)]

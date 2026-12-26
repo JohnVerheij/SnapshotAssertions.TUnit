@@ -188,6 +188,8 @@ await Assert.That(payload).MatchesSnapshotFile("contract/v1/payload.expected.txt
 
 - `.expected.txt`: the committed baseline. Diffed against actual output on every test run.
 - `.actual.txt`: transient diff output, written next to the expected file when the actual content does not match. Gitignored; never commit.
+  It stays while the message of a failing test points to it, also when another test with the same snapshot name passes. A
+  retry of the test that passes deletes it, and so does the next run in which the snapshot matches.
 
 With a custom path ending in `.expected.txt` (exact case), the actual file is the matching `.actual.txt`. For any other
 extension, `.actual` is inserted before it: `payload.json` gets `payload.actual.json`, and `frame.golden.txt` gets
@@ -401,9 +403,11 @@ public async Task Wire_frame_keeps_its_crlf_line_endings()
 }
 ```
 
-Under `Ordinal` a mismatch in line endings alone shows every line as context and ends with a hint that names each
-side's endings (`expected: LF, actual: CRLF`). `NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode`
-property; the enum's own default value, `default(SnapshotLineEndingMode)`, is still `Ordinal`.
+Under `Ordinal` a mismatch in line endings alone shows no line with a `-` or a `+` and ends with a hint that names each
+side's endings (`expected: LF, actual: CRLF`). When lines differ as well, the hint is there if the texts use other kinds of
+endings, or if a line that is the same in the same place has another one.
+`NormalizeToLF` is the default of the `SnapshotOptions.LineEndingMode` property; the enum's own default value,
+`default(SnapshotLineEndingMode)`, is still `Ordinal`.
 
 `IgnoreLineEndings`, which was marked obsolete, has been removed: replace it with `NormalizeToLF`, which keeps every line break in the comparison. A baseline that an earlier version accepted as one line has to be accepted again. A value outside the enum is rejected with an `ArgumentOutOfRangeException` when content is compared or written.
 
@@ -705,7 +709,8 @@ project directory and that folder still exists (the package's build targets reco
 
 The diff uses unified-diff-style prefixes:
 
-- ` ` (space): context line; same in both
+- ` ` (space): context line; same in both. Up to three of them are shown before and after a difference, and the
+  numbers of the others: `... (lines 1-42 match)`. A single other line is shown itself
 - `-`: present in expected baseline only
 - `+`: present in actual content only
 
@@ -747,8 +752,8 @@ To write the actual value into the call, set SNAPSHOT_ACCEPT=1 (in a non-CI shel
 ```
 
 A value of several lines, or one line with a final line break, is listed as `Actual (N lines):` with each line indented
-by four spaces, cut after 20 lines with `... (N more lines)`. The scrubber suggestions of a mismatch also run on these
-lines, so a GUID or a timestamp is pointed out before accept mode writes it into the source.
+by four spaces, cut after 20 lines with `... (N more lines)`. Read the value before accept mode writes it into the
+source: what changes on every run, such as a GUID or the current time, needs a [scrubber](#scrubbers-volatile-value-handling).
 
 ### Mismatched inline snapshot
 
@@ -770,6 +775,9 @@ To rewrite the inline snapshot with the actual value, set SNAPSHOT_ACCEPT=1 (in 
 The diff has the same prefixes as for a baseline, and the scrubber suggestions and the `Forbidden` trailing-newline
 hint follow it when they apply. The file and line are the ones the compiler recorded for the call: the line of the
 method name.
+
+When the source file changed after the build, the last line says so instead: `Build, and run the test again.` See
+[An inline snapshot fails after it was accepted](#an-inline-snapshot-fails-after-it-was-accepted).
 
 ## Accept-changes workflow
 
@@ -886,7 +894,8 @@ framework, and a test with several `[Arguments]` rows, for which `MatchesSnapsho
    file and line ([Inline snapshot without an expected value](#inline-snapshot-without-an-expected-value)).
 2. Run the test with `SNAPSHOT_ACCEPT=1`, as in the [Accept-changes workflow](#accept-changes-workflow) and under the
    same CI guard. Accept mode writes the value into the call, and the assertion passes. Review the change to the test
-   file as any other change.
+   file as any other change. A value that ends with a line break gets an empty last line; add
+   `.WithOptions(SnapshotOptions.NormalizedLineEndings)` to the call to leave it out.
 3. When the value changes later, the test fails with a diff
    ([Mismatched inline snapshot](#mismatched-inline-snapshot)), and an accepting run rewrites the literal in place.
 
@@ -907,7 +916,8 @@ How the comparison works:
   string. The argument can be positional or named (`expected:`). A constant or any other expression compares like a
   literal, but accept mode cannot rewrite it (see below).
 - A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
-  file is never read or written. In accept mode a matching value is checked against the source file too, when the file
+  file is never written, and read only when the comparison fails, to say in the message that it changed after the
+  build. In accept mode a matching value is checked against the source file too, when the file
   is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it. A call reached
   with two different values in one process is refused even when one of them matches.
 
@@ -1340,7 +1350,7 @@ The composed bundle shares a single `SnapshotScrubberState`, so recurring values
 
 **Smart-diff suggestions in failure messages (v0.4.0):**
 
-When `MatchesSnapshot()` fails, the failure message scans the rendered diff for known volatile patterns and recommends applicable built-in scrubbers. No configuration is required; the suggestions appear automatically between the diff and the accept-flow guidance:
+When `MatchesSnapshot()` or `MatchesInlineSnapshot(...)` does not match, the failure message looks for known volatile patterns in what differs and recommends the built-in scrubbers for them. No configuration is required; the suggestions appear between the diff and the accept-flow guidance. Only values that differ count *(v0.12.0+)*. A pattern brings a suggestion when the actual text has a value of it that the expected text does not have, or, when both texts have as many values of it, when one is in the place of another on the lines that differ, such as after two elapsed times changed places. It brings none when both texts have the same values in the same order, as when only the text around a GUID changed or its line moved, nor when the actual text has no new value but more or fewer of them. Next to a new value, one that the other text has somewhere else is not in the number:
 
 ```text
 Snapshot did not match the baseline.
@@ -1350,7 +1360,7 @@ Snapshot did not match the baseline.
 - "Created 2026-05-07T13:45:30Z with id a1b2c3d4-..."
 + "Created 2026-05-07T13:48:11Z with id f9e8d7c6-..."
 
-Suggestions: 4 differences match known volatile patterns.
+Suggestions: 4 values that differ match known volatile patterns.
   - 2 matches for GUID. Consider .WithScrubber(Scrubbers.Guid)
   - 2 matches for ISO 8601 timestamp. Consider .WithScrubber(Scrubbers.Iso8601Timestamp)
   Or use the curated chain: .WithScrubber(Scrubbers.Common)
@@ -1761,7 +1771,7 @@ or package is wired too, because the targets ship under `buildTransitive/`, unle
 This happens only in a test that compares line endings (`LineEndingMode = SnapshotLineEndingMode.Ordinal`); by default
 they are not compared. Before 0.12.0 `Ordinal` was the default.
 
-Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines (every line renders unchanged) because the line-by-line view does not show line endings. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
+Symptom: the snapshot fails with a `did not match` message, but the diff shows no `+`/`-` lines, because the line-by-line view does not show line endings. The failure message ends with a hint naming each side's detected endings (for example `expected: CRLF, actual: LF`).
 
 **Cause:** the baseline was checked out or saved with CRLF line endings (a Windows default), but the test produces LF,
 or the other way round.
@@ -1812,6 +1822,17 @@ This shouldn't happen: accept-mode is refused while `CI` or `TF_BUILD` is `1`, `
 - Are you running an older version of the package? `SnapshotAcceptMode.IsActive(string?, string?, string?, string?)`
   with explicit values (`SNAPSHOT_ACCEPT`, `CI`, `TF_BUILD`, `SNAPSHOT_ACCEPT_IN_CI`) is the deterministic test
   surface; the no-arg overload reads the live environment.
+
+### An inline snapshot fails after it was accepted
+
+Symptom: accept mode wrote the value into the call, and a run with `--no-build` still fails, with `The source file
+changed after the build ... Build, and run the test again.`
+
+**Cause:** the expected value of an inline snapshot is a string literal, so it is compiled into the test assembly. The
+run without a build still has the old one. For a baseline file, accept mode writes the copy in the test output directory
+as well ([Accept-changes workflow](#accept-changes-workflow) says when it does not).
+
+**Fix:** build, and run the test again. The message is also there when you edited the file after the build.
 
 ### Accept mode refuses to rewrite an inline snapshot
 

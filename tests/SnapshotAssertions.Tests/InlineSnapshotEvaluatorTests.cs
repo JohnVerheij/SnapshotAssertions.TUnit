@@ -99,8 +99,8 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(result.Describe()).Contains("  Actual: (the empty string)");
     }
 
-    /// <summary>A multi-line value without an expected value is listed indented, cut after twenty lines, and its volatile
-    /// values are pointed out.</summary>
+    /// <summary>A multi-line value without an expected value is listed indented and cut after twenty lines, without a
+    /// scrubber suggestion: nothing differs yet, and a value that looks volatile can be what the test checks.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
     public async Task Compare_NoExpectedValue_ManyLines(CancellationToken ct)
@@ -113,7 +113,7 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(text).Contains("  Actual (25 lines):\n    id=11111111-2222-3333-4444-555555555555\n    line 1\n");
         await Assert.That(text).Contains("    line 19\n    ... (5 more lines)\n");
         await Assert.That(text).DoesNotContain("line 20");
-        await Assert.That(text).Contains("Consider .WithScrubber(Scrubbers.Guid)");
+        await Assert.That(text).DoesNotContain("Suggestion").And.DoesNotContain("Scrubber");
     }
 
     /// <summary>One line with a final line break is listed as one line.</summary>
@@ -145,9 +145,8 @@ internal sealed class InlineSnapshotEvaluatorTests
             + " +0ms evict.0\n"
             + "-+50ms evict.1\n"
             + "++60ms evict.1\n"
-            + " \n"
             + "\n"
-            + "Suggestion: 2 differences match a known volatile pattern.\n"
+            + "Suggestion: 2 values that differ match a known volatile pattern.\n"
             + "  - 2 matches for elapsed-ms value. Consider .WithScrubber(Scrubbers.ElapsedMs)\n"
             + "\n"
             + "To rewrite the inline snapshot with the actual value, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.\n");
@@ -166,21 +165,122 @@ internal sealed class InlineSnapshotEvaluatorTests
         await Assert.That(result.Describe()).Contains("Forbidden");
     }
 
-    /// <summary>A diff without a final line break gets one, and an empty diff shows no diff section.</summary>
+    /// <summary>A failure of a run whose source file changed after the build, as accept mode changes it, says to build
+    /// first: the run has the expected value of the build.</summary>
     /// <param name="ct">The test's token.</param>
     [Test]
-    public async Task Describe_MismatchDiffShapes(CancellationToken ct)
+    public async Task Compare_SourceChangedAfterTheBuild_SaysToBuild(CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        var site = Site("/f.cs", 1, "\"a\"", "a");
+        var path = await SourceAsync("class C\n{\n    void T() => M(\"old\");\n}\n", ct);
+        var mismatch = Site(path, 3, "\"old\"", "old");
+        var missing = Site(path, 3, null, null);
+        const string Advice = "The source file changed after the build, as it does when accept mode writes a value into it, so this run compared with the text of the build. Build, and run the test again.\n";
 
-        var open = Lf(InlineSnapshotResult.Mismatched(site, "-a\n+b").Describe());
-        var empty = Lf(InlineSnapshotResult.Mismatched(site, string.Empty).Describe());
+        var before = await InlineSnapshotEvaluator.EvaluateAsync("new", mismatch, SnapshotOptions.Default, acceptMode: false, ct);
+        await InlineSnapshotEvaluator.EvaluateAsync("new", mismatch, SnapshotOptions.Default, acceptMode: true, ct);
+        var after = await InlineSnapshotEvaluator.EvaluateAsync("new", mismatch, SnapshotOptions.Default, acceptMode: false, ct);
+        var withoutValue = await InlineSnapshotEvaluator.EvaluateAsync("new", missing, SnapshotOptions.Default, acceptMode: false, ct);
 
-        await Assert.That(open).Contains("\n-a\n+b\n\nTo rewrite");
-        await Assert.That(empty).IsEqualTo(
-            "Inline snapshot did not match.\n  Call: /f.cs:1\n  Diff: '-' lines are the inline snapshot's, '+' lines the actual value's\n\n"
-            + "To rewrite the inline snapshot with the actual value, set SNAPSHOT_ACCEPT=1 (in a non-CI shell) and run the test again.\n");
+        await Assert.That(before.Describe()).Contains("To rewrite the inline snapshot").And.DoesNotContain("after the build");
+        await Assert.That(after.Outcome).IsEqualTo(SnapshotMatchOutcome.Mismatched);
+        await Assert.That(Lf(after.Describe())).EndsWith("\n-old\n+new\n\n" + Advice);
+        await Assert.That(Lf(withoutValue.Describe())).IsEqualTo("Inline snapshot has no expected value.\n  Call:   " + path + ":3\n  Actual: new\n\n" + Advice);
+    }
+
+    /// <summary>The message says nothing about the build when it is not known what the build compiled, or when the file cannot
+    /// be read.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task ChangedSinceBuild_NotKnown_IsFalse(CancellationToken ct)
+    {
+        var path = await SourceAsync("class C;\n", ct);
+        var withoutChecksum = path + ".other.cs";
+        File.Copy(path, withoutChecksum);
+        var otherAlgorithm = path + ".sha1.cs";
+        File.Copy(path, otherAlgorithm);
+        CompiledSourceChecksums.Register(otherAlgorithm, new RecordedChecksum(RecordedChecksumState.OtherAlgorithm, string.Empty));
+        await File.WriteAllTextAsync(path, "class D;\n", ct);
+
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync("/no/such/File.cs", AppContext.BaseDirectory, ct)).IsFalse();
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(withoutChecksum, AppContext.BaseDirectory, ct)).IsFalse();
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(otherAlgorithm, AppContext.BaseDirectory, ct)).IsFalse();
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsTrue();
+    }
+
+    /// <summary>Other line endings alone are no change of the source file: a build and a test run can have checkouts with other
+    /// Git settings.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("class C;\n// \u00e9\u2028\u0085\n", "class C;\r\n// \u00e9\u2028\u0085\r\n", false)]
+    [Arguments("class C;\r\nclass D;\r\n", "class C;\nclass D;\n", false)]
+    [Arguments("class C;\n", "class C;\r\n\r\n", true)]
+    [Arguments("class C;\r\n", "class D;\n", true)]
+    public async Task ChangedSinceBuild_OtherLineEndings(string compiled, string onDisk, bool expected, CancellationToken ct)
+    {
+        var path = await SourceAsync(compiled, ct);
+        await File.WriteAllTextAsync(path, onDisk, ct);
+
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsEqualTo(expected);
+    }
+
+    /// <summary>The same goes for a source file in UTF-16 or UTF-32, where a line ending is two or four times as long.</summary>
+    /// <param name="encoding">The encoding, written with its byte order mark.</param>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    [Arguments("utf-16")]
+    [Arguments("utf-16BE")]
+    [Arguments("utf-32")]
+    [Arguments("utf-32BE")]
+    public async Task ChangedSinceBuild_OtherLineEndingsInAWideEncoding(string encoding, CancellationToken ct)
+    {
+        // U+0D0A and U+0A0D hold the bytes of a CR and an LF without being one.
+        const string Compiled = "class C;\n// \u0d0a\u0a0d \ud83d\ude00\n";
+        var wide = Encoding.GetEncoding(encoding);
+        var path = await SourceAsync(Compiled, ct, wide);
+
+        await File.WriteAllTextAsync(path, Compiled.Replace("\n", "\r\n", StringComparison.Ordinal), wide, ct);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsFalse();
+
+        await File.WriteAllTextAsync(path, Compiled + "\r\n", wide, ct);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsTrue();
+    }
+
+    /// <summary>A file that is too large to be the source is not read to its end, and leaves the message as it is.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task ChangedSinceBuild_LargerThanASourceFile_IsFalse(CancellationToken ct)
+    {
+        var path = await SourceAsync("class C;\n", ct);
+        await using (var file = File.OpenWrite(path))
+            file.SetLength(InlineSourceFile.MaxLength);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsTrue();
+
+        await using (var file = File.OpenWrite(path))
+            file.SetLength(InlineSourceFile.MaxLength + 1);
+        await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsFalse();
+    }
+
+    /// <summary>A file that another program holds for itself leaves the message as it is.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task ChangedSinceBuild_FileInUse_IsFalse(CancellationToken ct)
+    {
+        var path = await SourceAsync("class C;\n", ct);
+        await File.WriteAllTextAsync(path, "class D;\n", ct);
+
+        await using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await Assert.That(await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, ct)).IsFalse();
+    }
+
+    /// <summary>A test that is canceled while it reads the file ends as canceled.</summary>
+    /// <param name="ct">The test's token.</param>
+    [Test]
+    public async Task ChangedSinceBuild_Canceled_Throws(CancellationToken ct)
+    {
+        var path = await SourceAsync("class C;\n", ct);
+
+        await Assert.That(async () => await InlineSourceFile.ChangedSinceBuildAsync(path, AppContext.BaseDirectory, new CancellationToken(canceled: true)))
+            .Throws<OperationCanceledException>();
     }
 
     /// <summary>A path with a line break is shown escaped.</summary>
