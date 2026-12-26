@@ -71,6 +71,9 @@
     <!-- The retry helper of SnapshotEvaluator is exercised directly: the file failures it must not retry (a missing
          file or directory, a path that is too long) cannot be produced on demand through the public API. -->
     <InternalsVisibleTo Include="SnapshotAssertions.Tests" />
+    <!-- The adapter tells the evaluator which test it evaluates for, so that a retried test which passes deletes its own
+         actual file and not that of another failing test. -->
+    <InternalsVisibleTo Include="SnapshotAssertions.TUnit" />
     <!-- The adapter's accept-mode test removes the lock file its document block left (DocumentBlockEvaluator.LockFilePath),
          which the evaluator keeps on purpose for the next evaluation. -->
     <InternalsVisibleTo Include="SnapshotAssertions.TUnit.Tests" />

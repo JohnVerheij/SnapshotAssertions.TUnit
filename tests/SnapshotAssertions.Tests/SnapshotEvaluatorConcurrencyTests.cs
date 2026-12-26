@@ -90,6 +90,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         {
             var paths = SnapshotFileResolver.ResolveByName(directory, "shared");
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "content\n", cancellationToken);
+            await WriteOldFileAsync(paths.ActualFilePath, cancellationToken);
             var turn = 0;
 
             await RunConcurrentlyAsync(
@@ -103,6 +104,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
                 cancellationToken);
 
             await Assert.That(await File.ReadAllTextAsync(paths.ExpectedFilePath, cancellationToken)).IsEqualTo("content\n");
+            await Assert.That(await File.ReadAllTextAsync(paths.ActualFilePath, cancellationToken)).IsEqualTo("other\n");
             await Assert.That(Directory.GetFiles(directory, "*.tmp")).IsEmpty();
         }
         finally
@@ -157,7 +159,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
 
             for (var round = 0; round < Rounds; round++)
             {
-                await File.WriteAllTextAsync(paths.ActualFilePath, "stale\n", cancellationToken);
+                await WriteOldFileAsync(paths.ActualFilePath, cancellationToken);
                 await RunConcurrentlyAsync(
                     async () =>
                     {
@@ -297,7 +299,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         {
             var paths = SnapshotFileResolver.ResolveByName(directory, "stale");
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "same\n", cancellationToken);
-            await File.WriteAllTextAsync(paths.ActualFilePath, "stale\n", cancellationToken);
+            await WriteOldFileAsync(paths.ActualFilePath, cancellationToken);
 
             holder = new FileStream(paths.ActualFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             evaluation = SnapshotEvaluator.EvaluateAsync("same\n", paths, SnapshotOptions.Default, acceptModeOverride: false, cancellationToken: cancellationToken);
@@ -338,7 +340,7 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
         {
             var paths = SnapshotFileResolver.ResolveByName(directory, "locked");
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "same\n", cancellationToken);
-            await File.WriteAllTextAsync(paths.ActualFilePath, "stale\n", cancellationToken);
+            await WriteOldFileAsync(paths.ActualFilePath, cancellationToken);
             var holder = new FileStream(paths.ActualFilePath, FileMode.Open, FileAccess.Read, FileShare.None);
             await using (holder)
             {
@@ -504,69 +506,6 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
 
             await Assert.That(waited).IsTrue();
             await Assert.That(meanwhile).IsEqualTo("old");
-            await Assert.That(await File.ReadAllTextAsync(path, cancellationToken)).IsEqualTo("new");
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    /// <summary>The delete of an old file does not wait while this process changes that file, and leaves it to that change:
-    /// what a failing test writes there stays, as its message points to it. The new file has the write time of the old one,
-    /// as it can have on a disk that keeps rough times.</summary>
-    /// <param name="cancellationToken">The test's token.</param>
-    [Test]
-    public async Task Delete_FileBeingChanged_LeavesItToThatChange(CancellationToken cancellationToken)
-    {
-        var directory = CreateTempDirectory();
-        try
-        {
-            using var release = new SemaphoreSlim(0);
-            var path = Path.Combine(directory, "shared.actual.txt");
-            await File.WriteAllTextAsync(path, "old", cancellationToken);
-            var before = AtomicFile.InTurnAsync(
-                path,
-                async token =>
-                {
-                    await release.WaitAsync(token);
-                    var written = File.GetLastWriteTimeUtc(path);
-                    await File.WriteAllTextAsync(path, "new", token);
-                    File.SetLastWriteTimeUtc(path, written);
-                },
-                cancellationToken);
-
-            var delete = AtomicFile.DeleteIfExistsAsync(path, cancellationToken);
-            var waited = !delete.IsCompleted;
-            release.Release();
-            await Task.WhenAll(before, delete);
-
-            await Assert.That(waited).IsFalse();
-            await Assert.That(File.Exists(path)).IsTrue();
-            await Assert.That(await File.ReadAllTextAsync(path, cancellationToken)).IsEqualTo("new");
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    /// <summary>The delete of an old file that nothing else changes removes it, and the next change of that file runs.</summary>
-    /// <param name="cancellationToken">The test's token.</param>
-    [Test]
-    public async Task Delete_FileNotBeingChanged_RemovesIt(CancellationToken cancellationToken)
-    {
-        var directory = CreateTempDirectory();
-        try
-        {
-            var path = Path.Combine(directory, "shared.actual.txt");
-            await File.WriteAllTextAsync(path, "old", cancellationToken);
-
-            await AtomicFile.DeleteIfExistsAsync(path, cancellationToken);
-            var deleted = !File.Exists(path);
-            await AtomicFile.WriteNewAsync(path, "new"u8.ToArray(), cancellationToken);
-
-            await Assert.That(deleted).IsTrue();
             await Assert.That(await File.ReadAllTextAsync(path, cancellationToken)).IsEqualTo("new");
         }
         finally
@@ -745,6 +684,16 @@ internal sealed class SnapshotEvaluatorConcurrencyTests
                 cancellationToken))
             .ToArray();
         await Task.WhenAll(tasks);
+    }
+
+    /// <summary>Writes a file as a run of the day before left it.</summary>
+    /// <param name="path">The full path of the file.</param>
+    /// <param name="cancellationToken">The test's token.</param>
+    /// <returns>A task that completes when the file is written.</returns>
+    private static async Task WriteOldFileAsync(string path, CancellationToken cancellationToken)
+    {
+        await File.WriteAllTextAsync(path, "old", cancellationToken);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
     }
 
     private static string CreateTempDirectory()

@@ -291,12 +291,13 @@ internal sealed class SnapshotEvaluatorTests
         await Assert.That(candidate).DoesNotContain("VOLATILE");
     }
 
-    /// <summary>A matching run deletes a stale <c>.actual.txt</c> left from a previous mismatch.</summary>
+    /// <summary>A matching run deletes the <c>.actual.txt</c> that a mismatch of an earlier run left.</summary>
     [Test]
     public async Task MatchingContent_DeletesStaleActualFile(CancellationToken cancellationToken)
     {
         var (paths, _) = await CreateScenarioAsync("hello\n", expectedContent: "hello\n", cancellationToken).ConfigureAwait(false);
         await File.WriteAllTextAsync(paths.ActualFilePath, "stale\n", cancellationToken).ConfigureAwait(false);
+        File.SetLastWriteTimeUtc(paths.ActualFilePath, DateTime.UtcNow.AddDays(-1));
 
         var result = await SnapshotEvaluator.EvaluateAsync("hello\n", paths, SnapshotOptions.Default,
             acceptModeOverride: false, cancellationToken: cancellationToken).ConfigureAwait(false);
