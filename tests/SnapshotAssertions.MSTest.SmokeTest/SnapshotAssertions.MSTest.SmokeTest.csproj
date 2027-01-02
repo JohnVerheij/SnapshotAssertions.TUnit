@@ -1,0 +1,23 @@
+<Project Sdk="MSTest.Sdk/4.5.3">
+
+  <!-- A test project with MSTest.Sdk, as MSTest recommends it. With Native AOT, the SDK finds the tests with a source generator. -->
+  <Import Project="../Shared/SmokeTest.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CoreAssertions.MSTest" Version="0.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/AcceptModeOff.cs" Link="AcceptModeOff.cs" />
+  </ItemGroup>
+
+  <!-- In this file, not in the shared one: the check of the README samples reads the references from here. -->
+  <ItemGroup Condition="'$(ArtifactsLocalFeedExists)' == 'true'">
+    <PackageReference Include="SnapshotAssertions" Version="$(SmokePackageVersion)" />
+  </ItemGroup>
+
+</Project>

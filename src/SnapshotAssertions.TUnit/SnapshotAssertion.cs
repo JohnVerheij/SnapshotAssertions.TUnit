@@ -124,11 +124,7 @@ public sealed class SnapshotAssertion : Assertion<string>
         if (content is null)
             return Task.FromResult(AssertionResult.Failed("actual content was null"));
 
-        // ResolvePaths intentionally lets InvalidOperationException (no test context) propagate
-        // to the test runner rather than downgrading it to AssertionResult.Failed.
-        var resolved = SnapshotAssertionImpl.ResolveInThisProcess(_explicitPath, _explicitName);
-        return SnapshotAssertionImpl.EvaluateAsync(
-            content, _scrubbers, _options, resolved, SnapshotAssertionImpl.TestCancellationToken());
+        return SnapshotAssertionImpl.EvaluateAsync(content, _scrubbers, _options, _explicitPath, _explicitName);
     }
 
     /// <inheritdoc/>

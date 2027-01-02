@@ -127,35 +127,13 @@ internal sealed class MatchesDocumentBlockTests
     public async Task RelativePath_UnknownProjectDirectory_Throws(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Skip.When(SnapshotAssertionImpl.GetProjectDirectory() is not null, "The run records a project directory.");
+        Skip.When(SnapshotLocator.GetProjectDirectory() is not null, "The run records a project directory.");
 
         var exception = await Assert.That(async () => await Assert.That("a\n").MatchesDocumentBlock("docs/manual.md", Begin, End))
             .Throws<InvalidOperationException>();
 
         await Assert.That(exception!.Message).Contains("relative path 'docs/manual.md'");
         await Assert.That(exception.Message).Contains("Pass an absolute path.");
-    }
-
-    /// <summary>A relative path resolves against the project directory; a rooted path is used as it is.</summary>
-    [Test]
-    public async Task ResolveDocumentPath_RelativeAndRooted(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var project = Path.Combine(Path.GetTempPath(), "project", "tests");
-        var rooted = Path.Combine(Path.GetTempPath(), "elsewhere", "doc.md");
-
-        var relative = DocumentBlockAssertion.ResolveDocumentPath(Path.Combine("..", "docs", "manual.md"), project);
-        var asIs = DocumentBlockAssertion.ResolveDocumentPath(rooted, projectDirectory: null);
-
-        await Assert.That(relative).IsEqualTo(Path.GetFullPath(Path.Combine(Path.GetTempPath(), "project", "docs", "manual.md")));
-        await Assert.That(asIs).IsEqualTo(Path.GetFullPath(rooted));
-        if (OperatingSystem.IsWindows())
-        {
-            // Rooted but not fully qualified: the project directory's drive, not the current directory's.
-            // A drive that is not the working directory's, so that resolving against the working directory shows.
-            var driveRooted = DocumentBlockAssertion.ResolveDocumentPath(@"\docs\x.md", @"Y:\project\tests");
-            await Assert.That(driveRooted).IsEqualTo(@"Y:\docs\x.md");
-        }
     }
 
     /// <summary>Outside a running test (no test context), the assertion runs without a cancellation token.</summary>

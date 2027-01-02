@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A test project with the Native AOT packages of xUnit.net v3. The tests are those of SnapshotAssertions.Xunit.SmokeTest. -->
+  <Import Project="../Shared/SmokeTest.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CoreAssertions.Xunit.Aot" Version="0.1.0" />
+    <PackageReference Include="xunit.v3.aot" Version="4.0.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/AcceptModeOff.cs" Link="AcceptModeOff.cs" />
+    <Compile Include="../SnapshotAssertions.Xunit.SmokeTest/SmokeTests.cs" Link="SmokeTests.cs" />
+  </ItemGroup>
+
+  <!-- In this file, not in the shared one: the check of the README samples reads the references from here. -->
+  <ItemGroup Condition="'$(ArtifactsLocalFeedExists)' == 'true'">
+    <PackageReference Include="SnapshotAssertions" Version="$(SmokePackageVersion)" />
+  </ItemGroup>
+
+</Project>

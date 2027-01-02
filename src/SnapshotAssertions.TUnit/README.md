@@ -21,9 +21,11 @@ dotnet add package SnapshotAssertions.TUnit
 
 `SnapshotAssertions` (the framework-agnostic core) comes transitively. **Requirements:** TUnit 1.96.0 or later, .NET 10 or .NET 11.
 
+For MSTest, NUnit and xUnit.net, install [`SnapshotAssertions`](https://www.nuget.org/packages/SnapshotAssertions/) with the CoreAssertions package of the test framework.
+
 ## Quick start
 
-```csharp
+```csharp TUnit
 using SnapshotAssertions;
 using PublicApiGenerator;
 
@@ -45,7 +47,7 @@ Line endings are not compared by default *(v0.12.0+)*: CRLF, LF and CR are the s
 
 For a short text, the expected value can stay in the test itself *(v0.12.0+)*:
 
-```csharp
+```csharp TUnit
 [Test]
 public async Task Summary_of_a_shipped_order()
 {
@@ -84,7 +86,7 @@ Keep a generated block of a document, such as a table in a Markdown file, in ste
 `MatchesDocumentBlock` compares the string with the lines between two marker lines, and accept mode
 (`SNAPSHOT_ACCEPT=1`) writes it there.
 
-```csharp
+```csharp TUnit
 using System.Text;
 
 [Test]
@@ -189,7 +191,7 @@ The two overloads enable sibling family packages (`LogAssertions.TUnit`, `MathAs
 
 For parameterized tests, the default file resolver hashes the row's argument values and appends an 8-hex-character suffix to the snapshot file name, so each row gets a distinct baseline:
 
-```csharp
+```csharp TUnit
 [Test]
 [Arguments("alpha", 200)]
 [Arguments("beta", 404)]
@@ -199,7 +201,7 @@ public async Task Response_per_route_matches(string route, int statusCode)
 }
 ```
 
-Baselines land at `Snapshots/{TestClassName}.{TestMethodName}.{ArgsHash8}.expected.txt`. The hash is `InvariantCulture`-stable so the same arguments produce the same file across developer machines and CI. Collection arguments are expanded element-by-element (since v0.7.0), so rows that differ only inside an array get distinct files. Class-level `[Arguments]` (constructor arguments) are hashed too (since v0.9.0; re-accept class rows that were accepted earlier), giving `Snapshots/{TestClassName}.{ClassArgsHash8}.{TestMethodName}[.{ArgsHash8}].expected.txt`; only value-like class arguments count (strings, booleans, characters, `Type` values, numbers and other `IFormattable` values, enums, `null`, and arrays or lists of these), so a `[ClassDataSource]` fixture is skipped and a class without value-like arguments keeps the name without a class hash. [Full details on GitHub.](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#cookbook-common-patterns)
+Baselines land at `Snapshots/{TestClassName}.{TestMethodName}.{ArgsHash8}.expected.txt`. The hash is `InvariantCulture`-stable so the same arguments produce the same file across developer machines and CI. Collection arguments are expanded element-by-element (since v0.7.0), so rows that differ only inside an array get distinct files. Class-level `[Arguments]` (constructor arguments) are hashed too (since v0.9.0; re-accept class rows that were accepted earlier), giving `Snapshots/{TestClassName}.{ClassArgsHash8}.{TestMethodName}[.{ArgsHash8}].expected.txt`; only value-like class arguments count (strings, booleans, characters, `Type` values, numbers and other `IFormattable` values, enums, `null`, and arrays or lists of these), so a `[ClassDataSource]` fixture is skipped, and a class that is not generic and has no value-like arguments keeps the name without a class hash. The type arguments of a generic class are hashed too, as are those of a generic method without arguments or with `[GenerateGenericTest]` on the test or its class (since v0.13.0; accept those tests again). [Full details on GitHub.](https://github.com/JohnVerheij/SnapshotAssertions.TUnit#cookbook-common-patterns)
 
 ## Why not Verify
 

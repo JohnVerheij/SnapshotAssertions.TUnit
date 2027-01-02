@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   docs:
-    uses: JohnVerheij/assertions-ci/.github/workflows/package-docs.yml@46a4e6d9a5576d077792c22d0ca2ffb074806e88 # v2.0.0
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-docs.yml@e1f7942dc4659bc60d7a7feefd0dbb9309ec66c3 # v2.1.0
     with:
       package: SnapshotAssertions
     permissions:

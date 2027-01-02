@@ -50,7 +50,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Mirror what build/SnapshotAssertions.TUnit.targets does for PackageReference consumers. -->
+    <!-- Mirror what build/SnapshotAssertions.targets does for PackageReference consumers. -->
     <None Update="Snapshots/**/*.expected.txt"
           CopyToOutputDirectory="PreserveNewest"
           Visible="false" />

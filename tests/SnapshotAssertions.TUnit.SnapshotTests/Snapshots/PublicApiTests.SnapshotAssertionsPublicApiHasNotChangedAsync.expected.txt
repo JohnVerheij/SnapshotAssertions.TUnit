@@ -17,6 +17,11 @@ namespace SnapshotAssertions
     {
         public static System.Collections.Generic.IReadOnlyList<SnapshotAssertions.DiffSuggestion> Analyze(string diff) { }
     }
+    public sealed class DocumentBlockCheck : CoreAssertions.Assertion<string>
+    {
+        protected override string Expectation { get; }
+        protected override System.Threading.Tasks.ValueTask<CoreAssertions.AssertionResult> CheckAsync(string value, System.Threading.CancellationToken cancellationToken) { }
+    }
     public static class DocumentBlockEvaluator
     {
         public static System.Threading.Tasks.Task<SnapshotAssertions.DocumentBlockResult> EvaluateAsync(string actualBlock, string documentPath, string beginMarker, string endMarker, System.Threading.CancellationToken cancellationToken = default) { }
@@ -36,6 +41,15 @@ namespace SnapshotAssertions
         public SnapshotAssertions.DocumentBlockOutcome Outcome { get; }
         public string Describe() { }
         public void WriteDescription(System.IO.TextWriter writer) { }
+    }
+    public sealed class InlineSnapshotCheck : CoreAssertions.Assertion<string>
+    {
+        protected override string Expectation { get; }
+        [System.Runtime.CompilerServices.PreserveBaseOverrides]
+        public virtual SnapshotAssertions.InlineSnapshotCheck Because(string reason) { }
+        protected override System.Threading.Tasks.ValueTask<CoreAssertions.AssertionResult> CheckAsync(string value, System.Threading.CancellationToken cancellationToken) { }
+        public SnapshotAssertions.InlineSnapshotCheck WithOptions(SnapshotAssertions.SnapshotOptions options) { }
+        public SnapshotAssertions.InlineSnapshotCheck WithScrubber(SnapshotAssertions.SnapshotScrubber scrubber) { }
     }
     public static class InlineSnapshotEvaluator
     {
@@ -97,6 +111,17 @@ namespace SnapshotAssertions
     {
         StripBom = 0,
         PreserveBom = 1,
+    }
+    public sealed class SnapshotCheck<T> : CoreAssertions.Assertion<T>
+    {
+        protected override string Expectation { get; }
+        public SnapshotAssertions.SnapshotCheck<T> AtPath(string filePath) { }
+        [System.Runtime.CompilerServices.PreserveBaseOverrides]
+        public virtual SnapshotAssertions.SnapshotCheck<T> Because(string reason) { }
+        protected override System.Threading.Tasks.ValueTask<CoreAssertions.AssertionResult> CheckAsync(T value, System.Threading.CancellationToken cancellationToken) { }
+        public SnapshotAssertions.SnapshotCheck<T> WithName(string snapshotName) { }
+        public SnapshotAssertions.SnapshotCheck<T> WithOptions(SnapshotAssertions.SnapshotOptions options) { }
+        public SnapshotAssertions.SnapshotCheck<T> WithScrubber(SnapshotAssertions.SnapshotScrubber scrubber) { }
     }
     public static class SnapshotComparer
     {
@@ -184,6 +209,19 @@ namespace SnapshotAssertions
     {
         public SnapshotScrubberState() { }
         public int GetOrAssignIndex(string kind, string originalValue) { }
+    }
+    public static class SnapshotSubjectExtensions
+    {
+        public static SnapshotAssertions.DocumentBlockCheck MatchesDocumentBlock(this CoreAssertions.Subject<string> subject, string documentPath, string beginMarker, string endMarker) { }
+        public static SnapshotAssertions.InlineSnapshotCheck MatchesInlineSnapshot(this CoreAssertions.Subject<string> subject, string? expected = null, [System.Runtime.CompilerServices.CallerArgumentExpression("expected")] string? expectedExpression = null, [System.Runtime.CompilerServices.CallerFilePath] string callerFilePath = "", [System.Runtime.CompilerServices.CallerLineNumber] int callerLineNumber = 0, [System.Runtime.CompilerServices.CallerMemberName] string callerMemberName = "") { }
+        public static SnapshotAssertions.SnapshotCheck<string> MatchesSnapshot(this CoreAssertions.Subject<string> subject) { }
+        public static SnapshotAssertions.SnapshotCheck<string> MatchesSnapshot(this CoreAssertions.Subject<string> subject, SnapshotAssertions.SnapshotOptions options) { }
+        public static SnapshotAssertions.SnapshotCheck<string> MatchesSnapshot(this CoreAssertions.Subject<string> subject, string snapshotName) { }
+        public static SnapshotAssertions.SnapshotCheck<string> MatchesSnapshot(this CoreAssertions.Subject<string> subject, string snapshotName, SnapshotAssertions.SnapshotOptions options) { }
+        public static SnapshotAssertions.SnapshotCheck<T> MatchesSnapshot<T>(this CoreAssertions.Subject<T> subject, SnapshotAssertions.Render.SnapshotRenderer<T> renderer) { }
+        public static SnapshotAssertions.SnapshotCheck<T> MatchesSnapshot<T>(this CoreAssertions.Subject<T> subject, System.Func<T, string> render) { }
+        public static SnapshotAssertions.SnapshotCheck<string> MatchesSnapshotFile(this CoreAssertions.Subject<string> subject, string filePath) { }
+        public static SnapshotAssertions.SnapshotCheck<string> MatchesSnapshotFile(this CoreAssertions.Subject<string> subject, string filePath, SnapshotAssertions.SnapshotOptions options) { }
     }
     public enum SnapshotTrailingNewline
     {

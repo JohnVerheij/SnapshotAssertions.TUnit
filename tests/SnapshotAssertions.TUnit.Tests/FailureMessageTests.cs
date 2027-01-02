@@ -27,9 +27,9 @@ internal sealed class FailureMessageTests
         {
             var paths = SnapshotFileResolver.ResolveByFile(Path.Combine(directory, "m.expected.txt"));
 
-            var result = await SnapshotAssertionImpl.EvaluateAsync("a\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths), cancellationToken);
+            var failure = await SnapshotRun.FindFailureAsync("a\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths), testId: null, cancellationToken);
 
-            await Assert.That(Lf(result.Message)).IsEqualTo(
+            await Assert.That(Lf(failure!)).IsEqualTo(
                 "Snapshot baseline does not exist.\n"
                 + $"  Expected: {paths.ExpectedFilePath}\n"
                 + $"  Actual:   {paths.ActualFilePath}\n"
@@ -56,9 +56,9 @@ internal sealed class FailureMessageTests
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "a\nb\n", cancellationToken);
             var projectBaseline = Path.Combine(directory, "project", "m.expected.txt");
 
-            var result = await SnapshotAssertionImpl.EvaluateAsync("a\nc\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, projectBaseline), cancellationToken);
+            var failure = await SnapshotRun.FindFailureAsync("a\nc\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, projectBaseline), testId: null, cancellationToken);
 
-            await Assert.That(Lf(result.Message)).IsEqualTo(
+            await Assert.That(Lf(failure!)).IsEqualTo(
                 "Snapshot did not match the baseline.\n"
                 + $"  Expected: {paths.ExpectedFilePath}\n"
                 + $"  Actual:   {paths.ActualFilePath}\n"
@@ -91,9 +91,9 @@ internal sealed class FailureMessageTests
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "a\nb\n", cancellationToken);
 
             var ordinal = SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal };
-            var result = await SnapshotAssertionImpl.EvaluateAsync("a\r\nb\r\n", null, ordinal, new ResolvedSnapshot(paths), cancellationToken);
+            var failure = await SnapshotRun.FindFailureAsync("a\r\nb\r\n", null, ordinal, new ResolvedSnapshot(paths), testId: null, cancellationToken);
 
-            await Assert.That(Lf(result.Message)).IsEqualTo(
+            await Assert.That(Lf(failure!)).IsEqualTo(
                 "Snapshot did not match the baseline.\n"
                 + $"  Expected: {paths.ExpectedFilePath}\n"
                 + $"  Actual:   {paths.ActualFilePath}\n"
@@ -123,9 +123,9 @@ internal sealed class FailureMessageTests
             await File.WriteAllTextAsync(paths.ExpectedFilePath, "a\nb\n", cancellationToken);
             var options = SnapshotOptions.Default with { TrailingNewline = SnapshotTrailingNewline.Forbidden };
 
-            var result = await SnapshotAssertionImpl.EvaluateAsync("a\nb\n", null, options, new ResolvedSnapshot(paths), cancellationToken);
+            var failure = await SnapshotRun.FindFailureAsync("a\nb\n", null, options, new ResolvedSnapshot(paths), testId: null, cancellationToken);
 
-            await Assert.That(Lf(result.Message)).IsEqualTo(
+            await Assert.That(Lf(failure!)).IsEqualTo(
                 "Snapshot did not match the baseline.\n"
                 + $"  Expected: {paths.ExpectedFilePath}\n"
                 + $"  Actual:   {paths.ActualFilePath}\n"
@@ -182,9 +182,9 @@ internal sealed class FailureMessageTests
         {
             var paths = SnapshotFileResolver.ResolveByFile(Path.Combine(directory, "m.expected.txt"));
 
-            var result = await SnapshotAssertionImpl.EvaluateAsync("a\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, "project/p\r\nq.expected.txt"), cancellationToken);
+            var failure = await SnapshotRun.FindFailureAsync("a\n", null, SnapshotOptions.Default, new ResolvedSnapshot(paths, "project/p\r\nq.expected.txt"), testId: null, cancellationToken);
 
-            await Assert.That(Lf(result.Message)).EndsWith("\nProject baseline: project/p\\r\\nq.expected.txt\n");
+            await Assert.That(Lf(failure!)).EndsWith("\nProject baseline: project/p\\r\\nq.expected.txt\n");
         }
         finally
         {

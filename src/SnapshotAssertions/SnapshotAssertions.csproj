@@ -11,12 +11,12 @@
     <IsPackable>true</IsPackable>
     <PackageId>SnapshotAssertions</PackageId>
     <ProductName>SnapshotAssertions</ProductName>
-    <Version>0.12.0</Version>
-    <PackageValidationBaselineVersion>0.11.0</PackageValidationBaselineVersion>
+    <Version>0.13.0-preview.1</Version>
+    <PackageValidationBaselineVersion>0.12.0</PackageValidationBaselineVersion>
     <Authors>John Verheij</Authors>
     <Copyright>Copyright (c) 2026 John Verheij</Copyright>
-    <Description>Framework-agnostic core for text-snapshot assertions. Provides string-against-file comparison with line-ending / BOM / whitespace options, default file naming from test class and method names, environment-variable-driven accept-mode workflow with CI guard, line-based diff rendering, and the comparison of a generated block with the lines between two marker lines of a document, written in place on accept, and inline snapshots, whose expected text is a string literal in the test source that accept mode rewrites. Line endings are ignored by default. Test-framework-specific entry points live in adapter packages (SnapshotAssertions.TUnit).</Description>
-    <PackageTags>assertions;testing;snapshot;publicapi;approval;text-comparison;dotnet;aot</PackageTags>
+    <Description>Text-snapshot assertions for MSTest, NUnit and xUnit.net v3, with the CoreAssertions package of the test framework: Assert.That(text).MatchesSnapshot() compares a text with a file named after the test, MatchesSnapshotFile() with any file, MatchesInlineSnapshot() with a string literal in the test, and MatchesDocumentBlock() with the lines between two marker lines of a document. An environment variable accepts changes, with a guard for CI. Failures show a line diff, scrubbers replace values that differ in every run, and line endings are ignored by default. AOT-compatible, trimmable, no reflection. For TUnit, install SnapshotAssertions.TUnit, which shares this core.</Description>
+    <PackageTags>assertions;testing;snapshot;publicapi;approval;text-comparison;mstest;nunit;xunit;dotnet;aot</PackageTags>
     <PackageProjectUrl>https://github.com/JohnVerheij/SnapshotAssertions.TUnit</PackageProjectUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -62,6 +62,7 @@
 
   <ItemGroup>
     <!-- Alphabetical per dpfa Proj0015 -->
+    <PackageReference Include="CoreAssertions" />
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Sbom.Targets" PrivateAssets="all" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
@@ -71,10 +72,11 @@
     <!-- The retry helper of SnapshotEvaluator is exercised directly: the file failures it must not retry (a missing
          file or directory, a path that is too long) cannot be produced on demand through the public API. -->
     <InternalsVisibleTo Include="SnapshotAssertions.Tests" />
-    <!-- The adapter tells the evaluator which test it evaluates for, so that a retried test which passes deletes its own
-         actual file and not that of another failing test. -->
+    <!-- The TUnit package shares the way from the running test to the result with the assertions of this one: SnapshotLocator,
+         SnapshotRun, DocumentBlockCall and MessageText. A project can have a newer version of this package than of that one, so an
+         internal member it uses keeps its signature: a change goes into a new member next to it. -->
     <InternalsVisibleTo Include="SnapshotAssertions.TUnit" />
-    <!-- The adapter's accept-mode test removes the lock file its document block left (DocumentBlockEvaluator.LockFilePath),
+    <!-- The accept-mode test of the TUnit package removes the lock file its document block left (DocumentBlockEvaluator.LockFilePath),
          which the evaluator keeps on purpose for the next evaluation. -->
     <InternalsVisibleTo Include="SnapshotAssertions.TUnit.Tests" />
   </ItemGroup>
@@ -89,6 +91,17 @@
 
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- NuGet auto-imports the build folder targets file named after the package for a direct reference and
+         the buildTransitive folder one for direct and transitive references. The real targets
+         (the Snapshots/*.expected.txt copy to output and the project-directory runtime option) ship under
+         buildTransitive/, so a consumer reaching the package through a helper project gets them too.
+         build/ ships a one-line forwarding file that imports the buildTransitive copy, so a direct reference
+         does not evaluate it twice. Consumers write no csproj wiring. -->
+    <None Include="build/SnapshotAssertions.targets" Pack="true" PackagePath="build/" />
+    <None Include="buildTransitive/SnapshotAssertions.targets" Pack="true" PackagePath="buildTransitive/" />
   </ItemGroup>
 
 </Project>

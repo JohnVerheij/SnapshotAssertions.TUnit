@@ -75,7 +75,7 @@ In scope:
 
 Out of scope (please report upstream instead):
 
-- Vulnerabilities in **direct dependencies** (`TUnit.*`, `PublicApiGenerator`, etc.). Report to the relevant upstream maintainer; we will pull in their fix once released.
+- Vulnerabilities in **direct dependencies** (`CoreAssertions`, `TUnit.*`, `PublicApiGenerator`, etc.). Report to the relevant upstream maintainer; we will pull in their fix once released.
 - Vulnerabilities in **the .NET runtime / SDK** itself. Report to [Microsoft Security Response Center](https://msrc.microsoft.com/).
 - Issues affecting **production code** that incorrectly references this package. See the "Test projects only" scope blockquote on the package README; production use is unsupported by design.
 

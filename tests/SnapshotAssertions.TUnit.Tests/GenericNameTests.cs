@@ -8,34 +8,80 @@ using SnapshotAssertions.TUnit;
 namespace SnapshotAssertions.TUnit.Tests;
 
 /// <summary>
-/// Pins a documented limitation of the default name: the name uses the simple class name, so every instantiation of a
-/// generic test class resolves to the same file, with the arity marker of the class name in it. A generic test class
-/// that snapshots content which depends on its type argument names each snapshot explicitly instead.
+/// Checks the default name of a generic test class and a generic test method: every type argument has a snapshot of its own, as
+/// what the test snapshots can depend on it.
 /// </summary>
+/// <typeparam name="T">The type argument of the class.</typeparam>
 [GenerateGenericTest(typeof(int))]
 [GenerateGenericTest(typeof(string))]
 [Timeout(15_000)]
 internal sealed class GenericNameTests<T>
 {
-    /// <summary>Both instantiations (<see cref="int"/> and <see cref="string"/>) resolve the same default file name.</summary>
+    /// <summary>The name has a hash of the type argument between the class and the method.</summary>
     [Test]
-    public async Task DefaultName_IsTheSameForEveryTypeArgument(CancellationToken cancellationToken)
+    public async Task DefaultName_DiffersPerTypeArgument(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var name = Path.GetFileName(SnapshotAssertionImpl.ResolvePaths(null, null, acceptModeOverride: false).ExpectedFilePath);
+        var expected = SnapshotFileResolver.ResolveByTest(
+            "snapshots", "GenericNameTests`1", [typeof(T)], nameof(DefaultName_DiffersPerTypeArgument), testMethodArguments: null);
 
-        await Assert.That(typeof(T)).IsNotNull();
-        await Assert.That(name).IsEqualTo("GenericNameTests`1." + nameof(DefaultName_IsTheSameForEveryTypeArgument) + SnapshotFileResolver.ExpectedExtension);
+        await Assert.That(LifecycleTests.ResolveDefaultName()).IsEqualTo(Path.GetFileName(expected.ExpectedFilePath));
+        await Assert.That(LifecycleTests.ResolveDefaultName()).IsNotEqualTo(
+            "GenericNameTests`1." + nameof(DefaultName_DiffersPerTypeArgument) + SnapshotFileResolver.ExpectedExtension);
     }
 
-    /// <summary>An explicit name tells the instantiations apart: each resolves exactly the name it was given, which here
-    /// contains its own type argument (<c>Generic.Int32</c> and <c>Generic.String</c>), so the two files differ.</summary>
+    /// <summary>The name of a test with type arguments of its own ends with a hash of them.</summary>
+    /// <typeparam name="TMethod">The type argument of the method.</typeparam>
     [Test]
-    public async Task WithName_TellsTheTypeArgumentsApart(CancellationToken cancellationToken)
+    [GenerateGenericTest(typeof(long))]
+    [GenerateGenericTest(typeof(Uri))]
+    public async Task DefaultName_DiffersPerTypeArgumentOfTheMethod<TMethod>(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var name = Path.GetFileName(SnapshotAssertionImpl.ResolvePaths(null, "Generic." + typeof(T).Name, acceptModeOverride: false).ExpectedFilePath);
+        var expected = SnapshotFileResolver.ResolveByTest(
+            "snapshots",
+            "GenericNameTests`1",
+            [typeof(T)],
+            nameof(DefaultName_DiffersPerTypeArgumentOfTheMethod),
+            [typeof(TMethod) == typeof(long) ? "<long>" : "<Uri>"]);
 
-        await Assert.That(name).IsEqualTo("Generic." + typeof(T).Name + SnapshotFileResolver.ExpectedExtension);
+        await Assert.That(LifecycleTests.ResolveDefaultName()).IsEqualTo(Path.GetFileName(expected.ExpectedFilePath));
+    }
+
+    /// <summary>With arguments too: rows that differ only in the type argument have names of their own.</summary>
+    /// <typeparam name="TMethod">The type argument of the method.</typeparam>
+    [Test]
+    [GenerateGenericTest(typeof(long))]
+    [GenerateGenericTest(typeof(Uri))]
+    [Arguments("json")]
+    public async Task DefaultName_HasTheTypeArgumentThatTheTestGives<TMethod>(string format, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var expected = SnapshotFileResolver.ResolveByTest(
+            "snapshots",
+            "GenericNameTests`1",
+            [typeof(T)],
+            nameof(DefaultName_HasTheTypeArgumentThatTheTestGives),
+            [typeof(TMethod) == typeof(long) ? "<long>" : "<Uri>", format]);
+
+        await Assert.That(LifecycleTests.ResolveDefaultName()).IsEqualTo(Path.GetFileName(expected.ExpectedFilePath));
+    }
+
+    /// <summary>The attribute of the class counts for its generic tests too, also when TUnit chooses the type argument by the
+    /// arguments.</summary>
+    /// <typeparam name="TMethod">The type argument of the method.</typeparam>
+    [Test]
+    [Arguments("nl")]
+    public async Task DefaultName_HasTheTypeArgument_WithTheAttributeOnTheClass<TMethod>(TMethod country, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var expected = SnapshotFileResolver.ResolveByTest(
+            "snapshots",
+            "GenericNameTests`1",
+            [typeof(T)],
+            nameof(DefaultName_HasTheTypeArgument_WithTheAttributeOnTheClass),
+            ["<string>", country]);
+
+        await Assert.That(LifecycleTests.ResolveDefaultName()).IsEqualTo(Path.GetFileName(expected.ExpectedFilePath));
     }
 }

@@ -17,4 +17,13 @@ internal static class MessageText
     /// <returns>The text with its line breaks escaped; the same text when it holds none.</returns>
     internal static string EscapeLineBreaks(string text)
         => text.Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Makes the description of a failed comparison (<c>Snapshot did not match the baseline.</c> and the lines after it) what
+    /// follows "but" in the failure message of an assertion: <c>the snapshot did not match the baseline.</c>
+    /// </summary>
+    /// <param name="description">The description.</param>
+    /// <returns>The text, without a line break at its end, and with line feeds as the rest of that message has.</returns>
+    internal static string AfterBut(string description)
+        => $"the {char.ToLowerInvariant(description[0])}{description.AsSpan(1).TrimEnd()}".Replace(Environment.NewLine, "\n", StringComparison.Ordinal);
 }

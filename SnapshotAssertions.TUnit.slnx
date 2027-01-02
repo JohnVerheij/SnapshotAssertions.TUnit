@@ -1,7 +1,11 @@
 <Solution>
   <Project Path="src/SnapshotAssertions/SnapshotAssertions.csproj" />
   <Project Path="src/SnapshotAssertions.TUnit/SnapshotAssertions.TUnit.csproj" />
+  <Project Path="tests/SnapshotAssertions.MSTest.Tests/SnapshotAssertions.MSTest.Tests.csproj" />
+  <Project Path="tests/SnapshotAssertions.NUnit.Tests/SnapshotAssertions.NUnit.Tests.csproj" />
   <Project Path="tests/SnapshotAssertions.Tests/SnapshotAssertions.Tests.csproj" />
   <Project Path="tests/SnapshotAssertions.TUnit.SnapshotTests/SnapshotAssertions.TUnit.SnapshotTests.csproj" />
   <Project Path="tests/SnapshotAssertions.TUnit.Tests/SnapshotAssertions.TUnit.Tests.csproj" />
+  <Project Path="tests/SnapshotAssertions.Xunit.Aot.Tests/SnapshotAssertions.Xunit.Aot.Tests.csproj" />
+  <Project Path="tests/SnapshotAssertions.Xunit.Tests/SnapshotAssertions.Xunit.Tests.csproj" />
 </Solution>

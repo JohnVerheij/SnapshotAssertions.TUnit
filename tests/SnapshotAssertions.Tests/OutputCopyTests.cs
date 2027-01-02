@@ -4,15 +4,13 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using SnapshotAssertions.TUnit;
 using TUnit.Assertions.Enums;
 using TUnit.Core.Enums;
 
-namespace SnapshotAssertions.TUnit.Tests;
+namespace SnapshotAssertions.Tests;
 
 /// <summary>Checks the copy of an accepted baseline in the test output directory (<see cref="OutputCopy"/>): it is the project's
 /// file, whoever else accepts the same name meanwhile.</summary>
-[Category("Adapter")]
 [Timeout(30_000)]
 internal sealed class OutputCopyTests
 {
@@ -82,10 +80,10 @@ internal sealed class OutputCopyTests
             Normalizer = static text => text is ['{', ..] ? text : throw new FormatException("no JSON"),
         };
 
-        var result = await SnapshotAssertionImpl.EvaluateAsync(
-            "{}\n", null, options, new ResolvedSnapshot(SnapshotFileResolver.ResolveByFile(files.Baseline), OutputCopy: files.Copy), cancellationToken);
+        var failure = await SnapshotRun.FindFailureAsync(
+            "{}\n", null, options, new ResolvedSnapshot(SnapshotFileResolver.ResolveByFile(files.Baseline), OutputCopy: files.Copy), testId: null, cancellationToken);
 
-        await Assert.That(result.IsPassed).IsTrue();
+        await Assert.That(failure).IsNull();
         await Assert.That(await File.ReadAllTextAsync(files.Copy.ExpectedFilePath, cancellationToken)).IsEqualTo("{}\n");
     }
 
@@ -199,28 +197,6 @@ internal sealed class OutputCopyTests
         });
 
         await Assert.That(() => update.UpdateAsync(source.Token)).Throws<OperationCanceledException>();
-    }
-
-    /// <summary>The option of the build targets decides whether a build copies the baselines; without it none does.</summary>
-    [Test]
-    public async Task BuildCopiesBaselines_IsTheOptionOfTheTargets(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var before = SnapshotAssertionImpl.BuildCopiesBaselines();
-        try
-        {
-            AppContext.SetSwitch(SnapshotAssertionImpl.CopiesBaselinesKey, true);
-            var on = SnapshotAssertionImpl.BuildCopiesBaselines();
-            AppContext.SetSwitch(SnapshotAssertionImpl.CopiesBaselinesKey, false);
-            var off = SnapshotAssertionImpl.BuildCopiesBaselines();
-
-            await Assert.That(on).IsTrue();
-            await Assert.That(off).IsFalse();
-        }
-        finally
-        {
-            AppContext.SetSwitch(SnapshotAssertionImpl.CopiesBaselinesKey, before);
-        }
     }
 
     /// <summary>A baseline in a project folder and its copy in an output folder, in a temporary folder of their own.</summary>

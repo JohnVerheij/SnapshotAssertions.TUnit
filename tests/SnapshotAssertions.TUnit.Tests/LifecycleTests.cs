@@ -58,7 +58,7 @@ internal sealed class LifecycleTests : IAsyncInitializer
     /// <summary>
     /// Work started from the test body on the thread pool keeps the test context (it flows with the execution context), so
     /// a snapshot taken there resolves the name of the test that started it. Work that suppresses the flow gets the
-    /// documented "no active test context" error instead (see the implementation tests).
+    /// documented "no test is running" error instead (see the implementation tests).
     /// </summary>
     [Test]
     public async Task BackgroundTask_ResolvesTheNameOfTheTestThatStartedIt(CancellationToken cancellationToken)
@@ -142,7 +142,7 @@ internal sealed class LifecycleTests : IAsyncInitializer
 
     /// <summary>Resolves the default expected file name for the running test and returns the file name only.</summary>
     internal static string ResolveDefaultName()
-        => Path.GetFileName(SnapshotAssertionImpl.ResolvePaths(null, null, acceptModeOverride: false).ExpectedFilePath);
+        => Path.GetFileName(SnapshotLocator.ResolveInThisProcess(null, null, SnapshotAssertionImpl.CurrentTest(), acceptModeOverride: false).Paths.ExpectedFilePath);
 
     /// <summary>Removes the directory that holds the baselines of this class once all its tests have run.</summary>
     [After(Class)]

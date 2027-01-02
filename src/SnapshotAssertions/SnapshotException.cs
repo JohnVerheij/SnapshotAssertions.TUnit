@@ -3,14 +3,14 @@ using System;
 namespace SnapshotAssertions;
 
 /// <summary>
-/// Exception for a test-framework adapter or a caller of <see cref="SnapshotEvaluator"/> to throw when a comparison
+/// Exception for a caller of <see cref="SnapshotEvaluator"/> to throw when a comparison
 /// fails (mismatch or missing baseline). Carries the underlying <see cref="SnapshotResult"/> for programmatic
 /// access; the <see cref="Exception.Message"/> is the same human-readable form rendered by
 /// <see cref="SnapshotResult.Describe"/>.
 /// </summary>
 /// <remarks>
-/// <para>Nothing in these packages throws it: the TUnit adapter reports a failed comparison as a failed TUnit
-/// assertion (an <c>AssertionException</c> with the same description), not as a <see cref="SnapshotException"/>.</para>
+/// <para>Nothing in these packages throws it: the assertions report a failed comparison as a failed assertion of the test
+/// framework, with the same description, not as a <see cref="SnapshotException"/>.</para>
 /// <para>Not marked <c>[Serializable]</c>: legacy <c>BinaryFormatter</c> serialization is deprecated
 /// since .NET 5 and unsupported in modern .NET; cross-AppDomain transfer of the underlying
 /// <see cref="SnapshotResult"/> is not a supported scenario for this exception.</para>

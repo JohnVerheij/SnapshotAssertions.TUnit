@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A test project with NUnit on Microsoft.Testing.Platform. The adapter cannot run natively, so with Native AOT NUnitLite runs
+       the tests, from Program.cs. -->
+  <Import Project="../Shared/SmokeTest.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <EnableNUnitRunner>true</EnableNUnitRunner>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <!-- What a native publish reports about NUnit's own assembly stays a warning: a path that is empty in a native program, and
+         one line each for its trimming and AOT analysis. A report about our packages has another code and is an error. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3000;IL3053</WarningsNotAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CoreAssertions.NUnit" Version="0.1.0" />
+    <PackageReference Include="NUnit" Version="5.1.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PublishAot)' != 'true'">
+    <PackageReference Include="NUnit3TestAdapter" Version="6.4.0" />
+    <Compile Remove="Program.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <PackageReference Include="NUnitLite" Version="5.1.0" />
+    <!-- NUnitLite finds the tests by reflection, so the trimmer keeps them all. -->
+    <TrimmerRootAssembly Include="$(AssemblyName)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/AcceptModeOff.cs" Link="AcceptModeOff.cs" />
+  </ItemGroup>
+
+  <!-- In this file, not in the shared one: the check of the README samples reads the references from here. -->
+  <ItemGroup Condition="'$(ArtifactsLocalFeedExists)' == 'true'">
+    <PackageReference Include="SnapshotAssertions" Version="$(SmokePackageVersion)" />
+  </ItemGroup>
+
+</Project>

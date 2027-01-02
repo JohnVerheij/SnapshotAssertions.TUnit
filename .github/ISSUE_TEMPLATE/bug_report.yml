@@ -12,16 +12,16 @@ body:
   - type: input
     id: version
     attributes:
-      label: SnapshotAssertions.TUnit version
+      label: Package version (SnapshotAssertions.TUnit or SnapshotAssertions)
       placeholder: "0.1.0"
     validations:
       required: true
 
   - type: input
-    id: tunit-version
+    id: framework-version
     attributes:
-      label: TUnit version
-      placeholder: "1.96.0"
+      label: Test framework and version
+      placeholder: "TUnit 1.96.0"
     validations:
       required: true
 

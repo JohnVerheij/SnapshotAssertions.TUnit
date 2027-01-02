@@ -15,6 +15,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0-preview.1] - 2027-01-02: snapshot assertions for MSTest, NUnit and xUnit.net
+
+### Added
+
+- **`SnapshotSubjectExtensions`** (namespace `SnapshotAssertions`, in the `SnapshotAssertions` package) brings the snapshot assertions to MSTest, NUnit and xUnit.net v3: `await Assert.That(text).MatchesSnapshot()`, with a name, options, a renderer or a function that gives the text of a value, and `MatchesSnapshotFile(path)`, `MatchesInlineSnapshot(...)` and `MatchesDocumentBlock(...)`. A test project of those frameworks references `SnapshotAssertions` and the CoreAssertions package of its framework: `CoreAssertions.MSTest`, `CoreAssertions.NUnit`, `CoreAssertions.Xunit` or, for a test project that is published with Native AOT, `CoreAssertions.Xunit.Aot`. The files, their names, the options, the scrubbers and accept mode are those of the TUnit version, so a baseline still matches when its test moves to another framework. Four kinds of test can get another file name: a row that leaves out an optional parameter, a row for a `params` parameter, a row with a value of another type than its parameter (such as a string for a `DateTime`, or `1.50` for a `decimal`), and a generic test method whose type arguments are part of the name. xUnit.net with Native AOT does not give a test the arguments of its data rows: in a test with data rows, `MatchesSnapshot()` without a name throws an `InvalidOperationException` there. Give each row a name, as in `.WithName("Row_" + country)`.
+- **`SnapshotCheck<T>`** is the assertion that `MatchesSnapshot` and `MatchesSnapshotFile` return in those frameworks, with `WithName(string)`, `AtPath(string)`, `WithOptions(SnapshotOptions)` and `WithScrubber(SnapshotScrubber)`.
+- **`InlineSnapshotCheck`** is the assertion that `MatchesInlineSnapshot` returns there, with `WithOptions(SnapshotOptions)` and `WithScrubber(SnapshotScrubber)`.
+- **`DocumentBlockCheck`** is the assertion that `MatchesDocumentBlock` returns there.
+
+### Changed
+
+- **BREAKING:** **`MatchesSnapshot()`** in a generic TUnit test class adds a hash of the type arguments to the default name, as in ``StoreTests`1.1A4C5B3F.Loads.expected.txt`` for `StoreTests<int>`, where every form of the class (`StoreTests<int>`, `StoreTests<string>`) had the same file. When the class has arguments too, the hash it already had changes. A generic test method without arguments gets one as well, after the name of the method, and one with arguments and `[GenerateGenericTest]`, on the test or its class, gets its type arguments in the hash it already had. Run those tests once with `SNAPSHOT_ACCEPT=1`, review the new files and delete the old ones, or keep a file with `.WithName(...)`. The default name of any other test stays the same.
+- **The build targets** that copy the baselines to the test output directory and record the project directory moved from `SnapshotAssertions.TUnit` to `SnapshotAssertions`, which it depends on, so that a test project of every framework gets them. The property `SnapshotAssertionsAutoIncludeSnapshots` is the same. A reference to `SnapshotAssertions.TUnit` with `IncludeAssets` now needs `buildtransitive` in it, as the references that the .NET SDK and Visual Studio write have. A project that references only `SnapshotAssertions` now gets them too: its `Snapshots/**/*.expected.txt` files are copied to the output directory, unless the property is `false`, and its `runtimeconfig.json` has the path of the project directory.
+- **`MatchesSnapshot()`** outside a test has a new message in its `InvalidOperationException`; the type is the same.
+- **`CoreAssertions`** 0.1.0 is a new dependency of both packages, without dependencies of its own. A TUnit test needs no code or `using` for it, but `SnapshotAssertions.TUnit` uses it at run time, so do not exclude it.
+- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.95.10 to 1.96.0.
+
+### Fixed
+
+- **`Scrubbers.Iso8601Timestamp`**, and with it `Scrubbers.Default` and `Scrubbers.Common`, also replaces a timestamp whose plus sign is written as `\u002B`, as in `2026-05-07T13:45:30\u002B02:00`: System.Text.Json writes it so when it writes JSON again that it read. Both forms of one timestamp have the same index.
+
 ## [0.12.0] - 2026-12-26: inline snapshots, line endings ignored by default, shorter diffs
 
 This section describes the whole change since 0.11.0. Compared with 0.12.0-preview.1, the diff finds added and removed lines and leaves out matching ones, the line-ending hint also comes when lines differ too, the scrubber suggestions count only values that differ (and an inline snapshot without an expected value gets none), a failing inline snapshot can say that its source file changed after the build, a file that another evaluation replaces at that moment is found on Windows, many tests that share a snapshot name and run at once no longer block each other there (each could wait for seconds, and some failed with an `UnauthorizedAccessException`), the `.actual` file of a failing test stays when another test passes, a baseline that is a link to a file that is gone counts as missing, and the TUnit minimum went from 1.95.9 to 1.95.10.
@@ -344,7 +365,8 @@ First public release. Two packages ship in lockstep: `SnapshotAssertions` (frame
 - **Accept-changes workflow**: accept a baseline per-snapshot (copy `.actual.txt` over `.expected.txt`) or in bulk (`SNAPSHOT_ACCEPT=1` then `dotnet test`); the accept guard refuses when `CI=true` so a pipeline cannot silently accept drift.
 - **AOT-compatible, trimmable, no runtime reflection** in the assertion path.
 
-[unreleased]: https://github.com/JohnVerheij/SnapshotAssertions.TUnit/compare/v0.12.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/SnapshotAssertions.TUnit/compare/v0.13.0-preview.1...HEAD
+[0.13.0-preview.1]: https://github.com/JohnVerheij/SnapshotAssertions.TUnit/compare/v0.12.0...v0.13.0-preview.1
 [0.12.0]: https://github.com/JohnVerheij/SnapshotAssertions.TUnit/compare/v0.11.0...v0.12.0
 [0.12.0-preview.1]: https://github.com/JohnVerheij/SnapshotAssertions.TUnit/compare/v0.11.0...v0.12.0-preview.1
 [0.11.0]: https://github.com/JohnVerheij/SnapshotAssertions.TUnit/compare/v0.10.0...v0.11.0
