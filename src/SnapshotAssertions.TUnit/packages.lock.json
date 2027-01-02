@@ -92,7 +92,16 @@
         "contentHash": "ES2UAKbqf2VlwjGDGDj3kosrDEJ9BtEQ45MBmNKZ72wXgGsyyuv+FDORkunOYfWgf14PVbSFzLwaOeBgyXZwTg=="
       },
       "snapshotassertions": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "CoreAssertions": "[0.1.0, )"
+        }
+      },
+      "CoreAssertions": {
+        "type": "CentralTransitive",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "jncm4MV7dOv96dR/ak96NB692IFggEWJbc3H4O9WLPG838lXeNPa2hzMyTr3NMem5YJagPsYwicZhXb9/vNiPQ=="
       }
     },
     "net11.0": {
@@ -186,7 +195,16 @@
         "contentHash": "ES2UAKbqf2VlwjGDGDj3kosrDEJ9BtEQ45MBmNKZ72wXgGsyyuv+FDORkunOYfWgf14PVbSFzLwaOeBgyXZwTg=="
       },
       "snapshotassertions": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "CoreAssertions": "[0.1.0, )"
+        }
+      },
+      "CoreAssertions": {
+        "type": "CentralTransitive",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "jncm4MV7dOv96dR/ak96NB692IFggEWJbc3H4O9WLPG838lXeNPa2hzMyTr3NMem5YJagPsYwicZhXb9/vNiPQ=="
       }
     }
   }

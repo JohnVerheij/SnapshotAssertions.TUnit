@@ -2,9 +2,8 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using SnapshotAssertions;
 
-namespace SnapshotAssertions.TUnit;
+namespace SnapshotAssertions;
 
 /// <summary>
 /// The copy of an accepted baseline in the test output directory, which a normal run reads. A build makes it; accept mode

@@ -1,0 +1,29 @@
+<Project>
+
+  <!-- What the smoke test projects for MSTest, NUnit and xUnit.net share. Each is a project of a consumer: it references
+       SnapshotAssertions as a package from the local feed that a pack fills, with the package of CoreAssertions for its test
+       framework, and never a project of this repository. The projects are not in the solution, as the package exists only after a
+       pack. Their NuGet.config says how to run them. -->
+  <PropertyGroup>
+    <!-- Another namespace than the package has, so a type that is not public, or a missing using, fails the build. -->
+    <RootNamespace>Smoke.Consumer</RootNamespace>
+    <AssemblyName>Smoke.Consumer</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+
+    <IsPackable>false</IsPackable>
+    <IsPublishable>true</IsPublishable>
+    <IsTestProject>true</IsTestProject>
+
+    <!-- The package has the version that was just packed, which no central version or lock file knows. -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <SmokePackageVersion Condition="'$(SmokePackageVersion)' == ''">*-*</SmokePackageVersion>
+
+    <!-- Without a pack, as in a tool that restores every project it finds, the reference to our package is left out. -->
+    <ArtifactsLocalFeedExists Condition="Exists('$(MSBuildThisFileDirectory)../../artifacts')">true</ArtifactsLocalFeedExists>
+
+    <!-- Native AOT for a publish with a runtime identifier. The gate in CI gives PublishAot itself. -->
+    <PublishAot Condition="'$(RuntimeIdentifier)' != ''">true</PublishAot>
+  </PropertyGroup>
+
+</Project>

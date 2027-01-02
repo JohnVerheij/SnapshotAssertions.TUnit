@@ -22,9 +22,6 @@ namespace SnapshotAssertions.TUnit;
 /// </remarks>
 public sealed class InlineSnapshotAssertion : Assertion<string>
 {
-    /// <summary>The refusal of options that compare line endings.</summary>
-    private const string OrdinalRefusal = "An inline snapshot cannot compare line endings (LineEndingMode = Ordinal): its literal has the line endings of the source file as checked out. Leave LineEndingMode at NormalizeToLF, or use MatchesSnapshot() for output whose line endings are the contract.";
-
     private readonly InlineSnapshotSite _site;
     private SnapshotOptions _options = SnapshotOptions.Default;
     private List<SnapshotScrubber>? _scrubbers;
@@ -49,7 +46,7 @@ public sealed class InlineSnapshotAssertion : Assertion<string>
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.LineEndingMode is SnapshotLineEndingMode.Ordinal)
-            throw new ArgumentException(OrdinalRefusal, nameof(options));
+            throw new ArgumentException(InlineSnapshotEvaluator.OrdinalRefusal, nameof(options));
         _options = options;
         Context.ExpressionBuilder.Append(".WithOptions(...)");
         return this;
@@ -79,9 +76,9 @@ public sealed class InlineSnapshotAssertion : Assertion<string>
         if (content is null)
             return AssertionResult.Failed("actual content was null");
 
-        var scrubbed = SnapshotAssertionImpl.ApplyScrubbers(content, _scrubbers);
+        var scrubbed = SnapshotRun.ApplyScrubbers(content, _scrubbers);
         var result = await InlineSnapshotEvaluator.EvaluateAsync(scrubbed, _site, _options, SnapshotAssertionImpl.TestCancellationToken()).ConfigureAwait(false);
-        return result.IsPass ? AssertionResult.Passed : AssertionResult.Failed(result.Describe());
+        return SnapshotAssertionImpl.Result(result.IsPass ? null : result.Describe());
     }
 
     /// <inheritdoc />

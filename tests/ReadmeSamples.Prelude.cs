@@ -94,6 +94,15 @@ public static class OrderSummary
     public static string For(Order order) => order.Status;
 }
 
+/// <summary>Renders an invoice in the README samples.</summary>
+public static class Invoice
+{
+    /// <summary>Renders the invoice of an order that goes to a country.</summary>
+    /// <param name="country">The country.</param>
+    /// <returns>The invoice text.</returns>
+    public static string For(string country) => country;
+}
+
 /// <summary>A stand-in for the custom scrubber of the README cookbook.</summary>
 public sealed class OtelTraceIdScrubber : SnapshotScrubber
 {
@@ -181,6 +190,9 @@ public partial class Prelude
 
     /// <summary>Text after rendering.</summary>
     protected string afterRender = string.Empty;
+
+    /// <summary>A generated table.</summary>
+    protected string table = string.Empty;
 
     /// <summary>A payload.</summary>
     protected string payload = string.Empty;

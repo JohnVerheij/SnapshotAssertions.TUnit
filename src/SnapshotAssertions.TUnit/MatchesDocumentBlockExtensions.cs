@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using SnapshotAssertions;
 using SnapshotAssertions.TUnit;
 using TUnit.Assertions.Core;
 
@@ -42,27 +43,11 @@ public static class MatchesDocumentBlockExtensions
         string endMarker)
     {
         ArgumentNullException.ThrowIfNull(source);
-        ArgumentException.ThrowIfNullOrWhiteSpace(documentPath);
-        ArgumentException.ThrowIfNullOrEmpty(beginMarker);
-        ArgumentException.ThrowIfNullOrEmpty(endMarker);
-        ThrowIfLineBreak(beginMarker, nameof(beginMarker));
-        ThrowIfLineBreak(endMarker, nameof(endMarker));
-        if (string.Equals(beginMarker, endMarker, StringComparison.Ordinal))
-            throw new ArgumentException("The end marker must differ from the begin marker.", nameof(endMarker));
+        DocumentBlockCall.ThrowIfInvalid(documentPath, beginMarker, endMarker);
 
         source.Context.ExpressionBuilder.Append(
             CultureInfo.InvariantCulture,
             $".MatchesDocumentBlock(\"{MessageText.EscapeLineBreaks(documentPath)}\", ...)");
         return new DocumentBlockAssertion(source.Context, documentPath, beginMarker, endMarker);
-    }
-
-    /// <summary>Throws when a marker holds a line break, at the call rather than when the assertion runs.</summary>
-    /// <param name="marker">The marker.</param>
-    /// <param name="parameterName">The parameter it was passed as.</param>
-    /// <exception cref="ArgumentException"><paramref name="marker"/> holds a line break.</exception>
-    private static void ThrowIfLineBreak(string marker, string parameterName)
-    {
-        if (marker.AsSpan().IndexOfAny('\r', '\n') >= 0)
-            throw new ArgumentException("A marker is one line: it must not hold a carriage return or line feed.", parameterName);
     }
 }

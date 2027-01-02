@@ -10,11 +10,17 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![.NET](https://img.shields.io/badge/.NET-10.0%20%7C%2011.0-512BD4.svg)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-A TUnit-native fluent text-snapshot assertion library built on TUnit's `[AssertionExtension]` source generator. AOT-compatible, trimmable, no runtime reflection. Coexists with [Verify](https://github.com/VerifyTests/Verify): does not replace it for object-graph diffing.
+Text snapshots for .NET tests:
+
+```csharp
+await Assert.That(text).MatchesSnapshot();
+```
+
+compares a text with a file in your project. The same assertion works in TUnit, MSTest, NUnit and xUnit.net v3. AOT-compatible, trimmable, no runtime reflection. Coexists with [Verify](https://github.com/VerifyTests/Verify): does not replace it for object-graph diffing.
 
 > **Scope:** Test projects only. Not intended for production code.
 
-> Part of the **[DotNetAssertions](https://dotnetassertions.dev)** family of assertion extensions for TUnit.
+> Part of the **[DotNetAssertions](https://dotnetassertions.dev)** family of assertion extensions.
 
 ---
 
@@ -25,6 +31,7 @@ A TUnit-native fluent text-snapshot assertion library built on TUnit's `[Asserti
 - [Package layout](#package-layout)
 - [Namespaces (and a `GlobalUsings.cs` recommendation)](#namespaces-and-a-globalusingscs-recommendation)
 - [Quick start](#quick-start)
+- [In MSTest, NUnit and xUnit.net](#in-mstest-nunit-and-xunitnet)
 - [Snapshot file conventions](#snapshot-file-conventions)
 - [Project setup (`csproj` wiring)](#project-setup-csproj-wiring)
 - [Using existing golden files](#using-existing-golden-files)
@@ -78,12 +85,12 @@ A TUnit-native fluent text-snapshot assertion library built on TUnit's `[Asserti
 
 ## Why this package
 
-For TUnit projects with API-surface snapshot tests (`PublicApiGenerator` -> committed `.expected.txt`), the existing options are:
+For test projects with API-surface snapshot tests (`PublicApiGenerator` -> committed `.expected.txt`), the existing options are:
 
 - **Verify (`Verify.TUnit`)**: feature-rich, but its `Verify.props` forces `<Deterministic>false</Deterministic>` (Verify needs absolute PDB paths to find `.verified.txt` files). On Linux runners that interaction breaks `Microsoft.CodeCoverage`'s instrumentation pipeline and produces an empty 178-byte cobertura skeleton, which Codecov rejects as "Unusable". The interaction is documented at [TUnit#4149](https://github.com/thomhurst/TUnit/discussions/4149).
 - **Hand-rolled file compare**: `PublicApiGenerator` + `File.ReadAllText` + `string.Equals`. Works, but every project re-invents the same 30-50 lines of accept-flow / file-naming / diff-display scaffolding.
 
-`SnapshotAssertions.TUnit` covers the **text-snapshot 80% case** (string -> file comparison) without the coverage friction or the per-project boilerplate. Object-graph diffing and IDE-integrated diff display remain explicitly out of scope; use Verify when you need those. Built-in scrubbing of dynamic content (GUIDs, ISO 8601 timestamps, Unix-epoch-millis numbers, custom regex patterns) ships in v0.2.0+: see [Scrubbers](#scrubbers-volatile-value-handling).
+This package covers the **text-snapshot 80% case** (string -> file comparison) without the coverage friction or the per-project boilerplate. Object-graph diffing and IDE-integrated diff display remain explicitly out of scope; use Verify when you need those. Built-in scrubbing of dynamic content (GUIDs, ISO 8601 timestamps, Unix-epoch-millis numbers, custom regex patterns) ships in v0.2.0+: see [Scrubbers](#scrubbers-volatile-value-handling).
 
 A baseline is the plain expected text and nothing else: no header, no metadata, no storage format of its own. By default it lives in `Snapshots/{TestClassName}.{TestMethodName}.expected.txt`, and with `MatchesSnapshotFile(path)` it is any file you choose, so existing golden files work as they are: see [Using existing golden files](#using-existing-golden-files).
 
@@ -91,11 +98,26 @@ A short expected text can stay in the test itself: `MatchesInlineSnapshot("...")
 
 ## Install
 
+Add the packages of your test framework:
+
+| Test framework | Packages | Requires |
+|---|---|---|
+| TUnit | `SnapshotAssertions.TUnit` | TUnit 1.96.0 or later |
+| MSTest | `SnapshotAssertions` and `CoreAssertions.MSTest` | MSTest 4.5.3 or later, C# 14 or later |
+| NUnit | `SnapshotAssertions` and `CoreAssertions.NUnit` | NUnit 5.1.0 or later, C# 14 or later |
+| xUnit.net v3 | `SnapshotAssertions` and `CoreAssertions.Xunit` | xUnit.net v3 4.0.4 or later, C# 14 or later |
+| xUnit.net v3 with Native AOT | `SnapshotAssertions` and `CoreAssertions.Xunit.Aot` | the `.aot` packages of xUnit.net v3 4.0.4 or later, C# 14 or later |
+
 ```bash
+# TUnit
 dotnet add package SnapshotAssertions.TUnit
+
+# MSTest, for example
+dotnet add package SnapshotAssertions
+dotnet add package CoreAssertions.MSTest
 ```
 
-**Requirements:** TUnit 1.96.0 or later, .NET 10 or .NET 11. `SnapshotAssertions` (the framework-agnostic core) comes transitively. The package is AOT-compatible, trimmable, and uses no runtime reflection in the assertion path.
+**Requirements:** .NET 10 or .NET 11, and the version of the test framework in the table. `SnapshotAssertions` and `SnapshotAssertions.TUnit` are AOT-compatible and trimmable, and use no runtime reflection in the assertion path. For a test project published with Native AOT, xUnit.net needs its `.aot` packages, and NUnit runs through NUnitLite.
 
 ## Package layout
 
@@ -103,10 +125,10 @@ This repo ships **two** NuGet packages:
 
 | Package | Purpose | Depends on |
 |---|---|---|
-| [`SnapshotAssertions`](https://www.nuget.org/packages/SnapshotAssertions/) | Framework-agnostic core: `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `DocumentBlockEvaluator`, `InlineSnapshotEvaluator`, options types | BCL only |
-| [`SnapshotAssertions.TUnit`](https://www.nuget.org/packages/SnapshotAssertions.TUnit/) | TUnit-specific entry points: `MatchesSnapshot()`, `MatchesSnapshotFile()` and shorthands, `MatchesDocumentBlock()`, `MatchesInlineSnapshot()` | `SnapshotAssertions` + `TUnit.Assertions` + `TUnit.Core` |
+| [`SnapshotAssertions`](https://www.nuget.org/packages/SnapshotAssertions/) | The assertions for MSTest, NUnit and xUnit.net: `MatchesSnapshot()`, `MatchesSnapshotFile()`, `MatchesDocumentBlock()`, `MatchesInlineSnapshot()`. And what every framework shares: `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `DocumentBlockEvaluator`, `InlineSnapshotEvaluator`, options types | `CoreAssertions`, which has no dependencies |
+| [`SnapshotAssertions.TUnit`](https://www.nuget.org/packages/SnapshotAssertions.TUnit/) | The assertions for TUnit: `MatchesSnapshot()`, `MatchesSnapshotFile()` and shorthands, `MatchesDocumentBlock()`, `MatchesInlineSnapshot()` | `SnapshotAssertions` + `CoreAssertions` + `TUnit.Assertions` + `TUnit.Core` |
 
-You install `SnapshotAssertions.TUnit`; `SnapshotAssertions` comes transitively. Adapters for other test frameworks (NUnit, xUnit, MSTest) are not planned; the family targets TUnit.
+In TUnit you install `SnapshotAssertions.TUnit`; the other two come transitively. In MSTest, NUnit and xUnit.net you install `SnapshotAssertions`, and the package of [CoreAssertions](https://www.nuget.org/packages/CoreAssertions/) that adds `Assert.That(value)` to your test framework.
 
 ## Namespaces (and a `GlobalUsings.cs` recommendation)
 
@@ -114,14 +136,15 @@ The two packages place types in two namespaces with deliberately-different scope
 
 | Type / member | Namespace | Auto-imported? |
 |---|---|---|
-| `MatchesSnapshot()`, `MatchesSnapshotFile()` (source-generated entries + shorthand extensions), `MatchesInlineSnapshot()` | `TUnit.Assertions.Extensions` | **Yes**: TUnit auto-imports |
+| In TUnit: `MatchesSnapshot()`, `MatchesSnapshotFile()` (source-generated entries + shorthand extensions), `MatchesDocumentBlock()`, `MatchesInlineSnapshot()` | `TUnit.Assertions.Extensions` | **Yes**: TUnit auto-imports |
+| In MSTest, NUnit and xUnit.net: the same assertions, and the types they return: `SnapshotCheck<T>`, `InlineSnapshotCheck` and `DocumentBlockCheck` | `SnapshotAssertions` | **No**: needs `using SnapshotAssertions;` |
 | `SnapshotOptions`, `SnapshotLineEndingMode`, `SnapshotBomHandling`, `SnapshotTrailingWhitespace`, `SnapshotTrailingNewline` | `SnapshotAssertions` | **No**: needs `using SnapshotAssertions;` |
-| `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `SnapshotResult`, `SnapshotPaths`, `SnapshotException`, `InlineSnapshotEvaluator`, `InlineSnapshotSite`, `InlineSnapshotResult` | `SnapshotAssertions` | **No**: same path |
-| `SnapshotAssertion` (CRTP-style assertion class), `InlineSnapshotAssertion` (the assertion `MatchesInlineSnapshot()` returns) | `SnapshotAssertions.TUnit` | **No**: only needed for explicit-import / advanced scenarios |
+| `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`, `LineDiffRenderer`, `SnapshotResult`, `SnapshotPaths`, `SnapshotException`, `DocumentBlockEvaluator`, `DocumentBlockResult`, `InlineSnapshotEvaluator`, `InlineSnapshotSite`, `InlineSnapshotResult` | `SnapshotAssertions` | **No**: same path |
+| `SnapshotAssertion` (CRTP-style assertion class), `InlineSnapshotAssertion` and `DocumentBlockAssertion` (the assertions that `MatchesInlineSnapshot()` and `MatchesDocumentBlock()` return) | `SnapshotAssertions.TUnit` | **No**: only needed for explicit-import / advanced scenarios |
 
-**Practical consequence:** test files that *only* call `Assert.That(text).MatchesSnapshot()` or `Assert.That(text).MatchesInlineSnapshot(...)` need no `using` from this package. Files that pass `SnapshotOptions` or call helpers like `SnapshotFileResolver.GetDefaultSnapshotsDirectory(...)` need `using SnapshotAssertions;`.
+**Practical consequence:** in TUnit, test files that *only* call `Assert.That(text).MatchesSnapshot()` or `Assert.That(text).MatchesInlineSnapshot(...)` need no `using` from this package. Files that pass `SnapshotOptions` or call helpers like `SnapshotFileResolver.GetDefaultSnapshotsDirectory(...)` need `using SnapshotAssertions;`, and so does every test file with a snapshot in MSTest, NUnit and xUnit.net.
 
-**Recommended:** put both into a single `GlobalUsings.cs` in your test project so every test file sees them without ceremony:
+**Recommended:** put it into a `GlobalUsings.cs` in your test project so every test file sees it without ceremony. The samples in this README expect it:
 
 ```csharp
 // tests/MyApp.Tests/GlobalUsings.cs
@@ -132,7 +155,7 @@ This eliminates the IDE0005 ("unnecessary using") chatter that otherwise appears
 
 ## Quick start
 
-```csharp
+```csharp TUnit
 using SnapshotAssertions;
 using PublicApiGenerator;
 
@@ -152,21 +175,119 @@ That is the entire test. The baseline is read from
 `*.actual.txt` is written next to it and the assertion failure message includes both paths plus a
 line-based diff, and a `Project baseline:` line with the path to the baseline in the project's `Snapshots/` folder.
 
+The attribute `[Test]` is that of TUnit and NUnit. In MSTest it is `[TestMethod]`, in xUnit.net `[Fact]`.
+
+## In MSTest, NUnit and xUnit.net
+
+[CoreAssertions](https://www.nuget.org/packages/CoreAssertions/) adds `Assert.That(value)` to the `Assert` of your test
+framework, and `using SnapshotAssertions;` brings the assertions of this package.
+
+**MSTest:**
+
+```csharp MSTest
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using SnapshotAssertions;
+
+namespace Shop.Tests;
+
+[TestClass]
+public sealed class InvoiceTests
+{
+    [TestMethod]
+    [DataRow("nl")]
+    [DataRow("be")]
+    public async Task Invoice_ForEveryCountry(string country)
+    {
+        await Assert.That(Invoice.For(country)).MatchesSnapshot();
+    }
+}
+```
+
+**NUnit:**
+
+```csharp NUnit
+using NUnit.Framework;
+using SnapshotAssertions;
+
+namespace Shop.Tests;
+
+public sealed class InvoiceTests
+{
+    [TestCase("nl")]
+    [TestCase("be")]
+    public async Task Invoice_ForEveryCountry(string country)
+    {
+        await Assert.That(Invoice.For(country)).MatchesSnapshot();
+    }
+}
+```
+
+**xUnit.net:**
+
+```csharp Xunit
+using SnapshotAssertions;
+using Xunit;
+
+namespace Shop.Tests;
+
+public sealed class InvoiceTests
+{
+    [Theory]
+    [InlineData("nl")]
+    [InlineData("be")]
+    public async Task Invoice_ForEveryCountry(string country)
+    {
+        await Assert.That(Invoice.For(country)).MatchesSnapshot();
+    }
+}
+```
+
+Each country has a baseline of its own, with the same name in every framework, as
+`Snapshots/InvoiceTests.Invoice_ForEveryCountry.18436534.expected.txt` for `"nl"`. A baseline still matches when its test
+moves to another test framework; [the few exceptions](#cookbook-common-patterns) are under "Data rows".
+
+The rest of this README holds for every framework. This is what differs from TUnit:
+
+- **The types.** `MatchesSnapshot()` and `MatchesSnapshotFile()` return a `SnapshotCheck<T>`, `MatchesInlineSnapshot()` an
+  `InlineSnapshotCheck`, and `MatchesDocumentBlock()` a `DocumentBlockCheck`, with the same chain methods as in TUnit.
+- **The value.** `Assert.That` takes the value itself, not a delegate that gives it.
+- **The failure message** starts with `Expected to match the snapshot baseline` and
+  `but the snapshot did not match the baseline.`, and ends with the source text of the call. MSTest writes its own line
+  `Assertion failed.` before it.
+- **A renderer that throws** ends the test with that exception, with its own stack trace.
+- **xUnit.net with Native AOT** does not give a test the arguments of its data rows, so `MatchesSnapshot()` cannot name a
+  baseline per row and throws an `InvalidOperationException` that says so. Give each row a name:
+
+```csharp Xunit.Aot
+[Theory]
+[InlineData("nl")]
+[InlineData("be")]
+public async Task Invoice_ForEveryCountry(string country)
+{
+    await Assert.That(Invoice.For(country)).MatchesSnapshot("Invoice." + country);
+}
+```
+
+In every framework, `.Because("...")` puts a reason in the failure message, and `.And` adds
+another assertion on the same value. In C#, a missing `await` is a compile error. F# and Visual Basic don't have that check,
+so a test without the `await` passes there, and they don't have the extensions of C# 14: outside TUnit, write
+`CoreAssertExtensions.That(value)` there instead of `Assert.That(value)`.
+
 ## Snapshot file conventions
 
 **Default folder location:** `Snapshots/` next to your test binary at runtime. Source files
 live under `tests/<YourProject>/Snapshots/` and are copied to the binary directory by the
 package's build targets (see "Project setup" below).
 
-**Default file name:** `{TestClassName}.{TestMethodName}.expected.txt`, derived from
-`TestContext.Current.Metadata.TestDetails.ClassType.Name` and `.MethodName`. Examples:
+**Default file name:** `{TestClassName}.{TestMethodName}.expected.txt`, the simple name of the class of the running test
+and the name of its method. Examples:
 
 ```text
 Snapshots/PublicApiTests.SnapshotAssertionsPublicApiHasNotChanged.expected.txt
 Snapshots/HostEndpointsTests.GetForecastReturnsBadRequest.expected.txt
 ```
 
-A parameterized test adds argument hashes to the name; see "Parameterized tests with `[Arguments]`" in the
+A data row adds a hash of its arguments to the name; see "Data rows: a baseline per row" in the
 [cookbook](#cookbook-common-patterns).
 
 **Custom name:** pass an explicit name when one test produces multiple snapshots:
@@ -190,7 +311,7 @@ await Assert.That(payload).MatchesSnapshotFile("contract/v1/payload.expected.txt
 - `.actual.txt`: transient diff output, written next to the expected file when the actual content does not match. Gitignored; never commit.
   It stays while the message of a failing test of the run points to it, also when another test with the same snapshot name
   passes. A retry of the test that passes deletes it when no other failing test needs it, and so does the next run in which
-  the snapshot matches. When two target frameworks share the path, each is a run of its own: the one that passes deletes a
+  the snapshot matches. MSTest has no ID for a data row, so two rows with the same display name count as one test here. When two target frameworks share the path, each is a run of its own: the one that passes deletes a
   file that was written before it started and leaves a later one. It goes by the write time of the file, so one that the
   other run writes at about the same moment as this one starts, writes or deletes can still go. A direct call of
   `SnapshotEvaluator` does not know which test it is for, so what it wrote stays until the next run.
@@ -201,16 +322,17 @@ extension, `.actual` is inserted before it: `payload.json` gets `payload.actual.
 
 ## Project setup (`csproj` wiring)
 
-**No csproj wiring needed.** The package ships a `buildTransitive/SnapshotAssertions.TUnit.targets`
+**No csproj wiring needed.** `SnapshotAssertions` ships a `buildTransitive/SnapshotAssertions.targets`
 file that NuGet auto-imports into the consuming project. Any `.expected.txt` file under your
 project's `Snapshots/` folder is automatically copied to the test binary's output directory
 at every build (`CopyToOutputDirectory="PreserveNewest"`). Just install the package and start
 writing tests.
 
 The targets ship under `buildTransitive/` (with a one-line forwarding file in `build/`), so a test project that gets
-the package through another project or package is wired too, unless the intermediate reference sets `PrivateAssets="all"`
-or excludes the build assets. They also record the project directory for accept mode
-(see [Accept-changes workflow](#accept-changes-workflow)); the opt-out below does not affect that.
+the package through another project or package, such as `SnapshotAssertions.TUnit`, is wired too, unless a reference on
+the way sets `PrivateAssets="all"` or leaves out the `buildTransitive` assets, as `IncludeAssets` does without that word. They
+also record the project directory for accept mode (see [Accept-changes workflow](#accept-changes-workflow)); the opt-out
+below does not affect that.
 
 To opt out (e.g., if you keep snapshots in a non-default location and want full manual
 control), set this property in your csproj:
@@ -274,7 +396,7 @@ you choose; there is no header, no metadata and no storage format of the package
 renaming. The file is read as UTF-8 text, or in the encoding that a byte-order mark at its start declares (UTF-16,
 UTF-32); a file in another encoding needs converting once.
 
-```csharp
+```csharp TUnit NUnit
 // The repository root, found once (for example by walking up to the solution file).
 private static readonly string Fixtures = Path.Combine(RepoRoot, "tests", "fixtures", "celldiff");
 
@@ -291,7 +413,7 @@ public async Task Insert_line_diff_matches_golden()
 
 What a hand-rolled golden helper does, and the equivalent here:
 
-| Hand-rolled helper | `SnapshotAssertions.TUnit` |
+| Hand-rolled helper | Here |
 |---|---|
 | Fixture folder in the source tree, any file name | `MatchesSnapshotFile(path)` with an absolute path. A relative path resolves against the current working directory, so build the path from the repository root. |
 | Compare exactly after normalizing CRLF and CR to LF | The default options: line endings are not compared (`LineEndingMode` is `NormalizeToLF`). Trailing whitespace and the final newline still count. A byte-order mark at the start of the golden file is not compared under the default `StripBom`. `SnapshotOptions.NormalizedLineEndings` also ignores the final newline; every line break still counts. |
@@ -313,6 +435,9 @@ does not normalize a UTF-16 or UTF-32 file and can corrupt one. Convert such gol
 the rule (for example with `-text`) and compare them under the default `NormalizeToLF`.
 
 ## Entry points
+
+This chapter names the types of TUnit. In MSTest, NUnit and xUnit.net the methods are the same, and the types are
+`SnapshotCheck<T>`, `InlineSnapshotCheck` and `DocumentBlockCheck`, in the namespace `SnapshotAssertions`.
 
 ### Source-generated entry
 
@@ -396,7 +521,7 @@ How line-ending differences between the actual content and the expected baseline
 
 To compare line endings, start from the defaults and set `Ordinal`:
 
-```csharp
+```csharp TUnit NUnit
 private static readonly SnapshotOptions ExactLineEndings =
     SnapshotOptions.Default with { LineEndingMode = SnapshotLineEndingMode.Ordinal };
 
@@ -487,7 +612,7 @@ Three indexed scrubbers cover the common volatile-value cases. Each emits tokens
 | Built-in | Matches | Token format | Notes |
 |---|---|---|---|
 | `Scrubbers.Guid` | 8-4-4-4-12 hex GUIDs (case-insensitive) | `<guid:N>` | Index look-up uses the lower-case canonical form, so mixed-case occurrences of the same GUID share an index. |
-| `Scrubbers.Iso8601Timestamp` | ISO 8601 timestamps with optional fractional seconds and `Z` / `±HH:MM` zone | `<iso8601:N>` | Comparison is ordinal: different precisions or offsets get different indices. Date-only and time-only forms are not matched. |
+| `Scrubbers.Iso8601Timestamp` | ISO 8601 timestamps with optional fractional seconds and `Z` / `±HH:MM` zone | `<iso8601:N>` | Comparison is ordinal: different precisions or offsets get different indices. A plus sign that JSON has as `\u002B` counts as `+` *(v0.13.0+)*. Date-only and time-only forms are not matched. |
 | `Scrubbers.UnixEpochMillis` | 13-digit numbers with non-zero leading digit at word boundaries | `<unixms:N>` | Covers epoch-ms from 2001-09-09T01:46:40Z (1_000_000_000_000) through year ~2286 (max 13-digit value 9_999_999_999_999 ms ≈ 316.88 years from 1970). Leading-zero / all-zero 13-digit tokens are rejected. 12- or 14-digit numbers are not matched. |
 
 ```csharp
@@ -582,7 +707,7 @@ each of the names and an equals sign with the token `<kind>`, and keeps the name
 number, such as a unit. One call covers every name of one kind, where `Scrubbers.Pattern` needs a pattern per name,
 with the name written in the pattern and again in the token:
 
-```csharp
+```csharp TUnit NUnit
 private static readonly SnapshotScrubber RuntimeCounters = Scrubbers.Combine(
     Scrubbers.NamedNumbers(["uptime"], "seconds"),
     Scrubbers.NamedNumbers(["ws", "heap"], "bytes"),
@@ -639,7 +764,7 @@ await Assert.That(httpLog)
 
 When the same scrubber bundle is reused across many tests (the typical shape: `Scrubbers.Default` plus a handful of project-specific masks), assemble the bundle once with `Scrubbers.Combine(...)` and pass the single result to `.WithScrubber(...)`:
 
-```csharp
+```csharp TUnit NUnit
 private static readonly SnapshotScrubber FixturesScrubber = Scrubbers.Combine(
     Scrubbers.Default,
     Scrubbers.Pattern(@"\brequest-id=[a-f0-9-]+", "request-id=<scrubbed>"),
@@ -687,12 +812,15 @@ Custom scrubbers must be deterministic for a given input, must not perform IO, m
 
 ## Failure diagnostics
 
+The samples show the message in TUnit. In MSTest, NUnit and xUnit.net the second line starts with `but the snapshot ...` or
+`but the inline snapshot ...`, and the text after it is the same. MSTest writes its own line `Assertion failed.` before the
+message.
+
 ### Mismatched baseline
 
 ```text
-to match the snapshot baseline
-
-Snapshot did not match the baseline.
+Expected to match the snapshot baseline
+but Snapshot did not match the baseline.
   Expected: C:\src\MyApp.Tests\bin\Release\net10.0\Snapshots\PublicApiTests.Foo.expected.txt
   Actual:   C:\src\MyApp.Tests\bin\Release\net10.0\Snapshots\PublicApiTests.Foo.actual.txt
 
@@ -734,9 +862,8 @@ fails with a clear "no baseline" diagnostic and writes the actual content to `.a
 so you can inspect it and copy it to the expected path:
 
 ```text
-to match the snapshot baseline
-
-Snapshot baseline does not exist.
+Expected to match the snapshot baseline
+but Snapshot baseline does not exist.
   Expected: C:\src\MyApp.Tests\bin\Release\net10.0\Snapshots\PublicApiTests.Foo.expected.txt
   Actual:   C:\src\MyApp.Tests\bin\Release\net10.0\Snapshots\PublicApiTests.Foo.actual.txt
 
@@ -752,9 +879,8 @@ A new [inline snapshot](#inline-snapshots), `MatchesInlineSnapshot()` without an
 and the call's file and line. Nothing is written without accept mode:
 
 ```text
-to match the inline snapshot
-
-Inline snapshot has no expected value.
+Expected to match the inline snapshot
+but Inline snapshot has no expected value.
   Call:   /repo/tests/App.Tests/OrderSummaryTests.cs:18
   Actual: Order(id=42 status=Shipped | items=3 total=19.90)
 
@@ -768,9 +894,8 @@ source: what changes on every run, such as a GUID or the current time, needs a [
 ### Mismatched inline snapshot
 
 ```text
-to match the inline snapshot
-
-Inline snapshot did not match.
+Expected to match the inline snapshot
+but Inline snapshot did not match.
   Call: /repo/tests/App.Tests/OrderStateTests.cs:27
   Diff: '-' lines are the inline snapshot's, '+' lines the actual value's
 
@@ -872,7 +997,7 @@ copy, and the test would keep passing on it.
 string literal in the test source, and accept mode writes that literal. There is no baseline file: the test and its
 expected text are read and reviewed in one place.
 
-```csharp
+```csharp TUnit NUnit
 [Test]
 public async Task Summary_of_a_shipped_order()
 {
@@ -896,7 +1021,7 @@ public async Task Timeline_of_a_shipped_order()
 An inline snapshot suits a short, deterministic text that a reader wants to see next to the code that produces it: a
 one-line summary, a few lines of rendered output, a small piece of generated code. A baseline file suits long or wide
 output (a public API surface, a report), output whose line endings are the contract, output that differs per target
-framework, and a test with several `[Arguments]` rows, for which `MatchesSnapshot()` names a baseline per row.
+framework, and a test with several data rows, for which `MatchesSnapshot()` names a baseline per row.
 
 ### Writing and accepting an inline snapshot
 
@@ -925,7 +1050,7 @@ How the comparison works:
 - **The expected value.** No argument, or `null`, means no expected value yet; `""` is an expected value, the empty
   string. The argument can be positional or named (`expected:`). A constant or any other expression compares like a
   literal, but accept mode cannot rewrite it (see below).
-- A source that throws, or a `null` value, fails as it does for `MatchesSnapshot()`. Without accept mode the source
+- A `null` value, and in TUnit a source that throws, fails as it does for `MatchesSnapshot()`. Without accept mode the source
   file is never written, and read only when the comparison fails, to say in the message that it changed after the
   build. In accept mode a matching value is checked against the source file too, when the file
   is the text the build compiled (or that text as accept mode rewrote it): the call must still hold it. A call reached
@@ -1069,7 +1194,7 @@ the file and what to do, when:
   this build leaves out, so an unclosed quote there is refused too, naming the line.
 - **The call holds another value:** another test process of this build, such as the run of another target framework,
   or an earlier accepting run without a rebuild, wrote a different value into it. Content that differs per target
-  framework or per `[Arguments]` row cannot be one inline snapshot: give each value its own call, or use
+  framework or per data row cannot be one inline snapshot: give each value its own call, or use
   `MatchesSnapshot()`, which names a baseline per row and can take a name per framework. When an earlier accepting run
   wrote it, rebuild and run again.
 - **Two calls on the line hold the same expected value:** put each call on its own line.
@@ -1077,7 +1202,7 @@ the file and what to do, when:
   compiler records the renumbered line), or an interpolated string on the call's line holds `MatchesInlineSnapshot`
   (accept mode does not look into an interpolation hole). Move the call out of the interpolated string, or write the
   expected value by hand.
-- **One call is reached with two different values in one test process:** a test with several `[Arguments]` rows, a
+- **One call is reached with two different values in one test process:** a test with several data rows, a
   loop, or a helper shared by tests. An inline snapshot holds one value: give each value its own call, or use `MatchesSnapshot()`.
 - **The source file is not found:** a path that starts with `/_/` was not found under the folders above the test
   binary. Accept mode needs a build of the sources on the machine that runs the tests.
@@ -1099,8 +1224,9 @@ these checks runs: a call reached with two different values simply fails for the
   (the default) or `embedded`, and the default `ChecksumAlgorithm` (SHA-256). The test assembly's own PDB speaks for
   the files it compiled, and no other PDB stands in for it; the PDBs of the libraries it loaded speak for theirs (an
   inline snapshot in a shared helper library), when the test assembly has a portable PDB of its own. The test assembly
-  is the process's entry assembly, as Microsoft.Testing.Platform runs a test project as its own application; under a host whose entry assembly is another program (VSTest's
-  `testhost`), accept mode can find no PDB of it and refuse. Without one (`DebugType` `none`, a Windows PDB, SHA-1, or
+  is the process's entry assembly, as Microsoft.Testing.Platform runs a test project as its own application. Under a host
+  whose entry assembly is another program, accept mode reads the PDB of that program first, and refuses when it has none;
+  it works under VSTest's `testhost`. Without one (`DebugType` `none`, a Windows PDB, SHA-1, or
   a native or single-file test host without a portable PDB) it refuses to rewrite, naming the reason; matching values
   still pass. Two library PDBs that record different checksums for a file (two libraries that compile one linked file
   from different texts) are refused too; for a file of the test assembly, its own PDB decides.
@@ -1126,10 +1252,10 @@ these checks runs: a call reached with two different values simply fails for the
   journal leaves the file rewritten but unknown to the journal, so the next accepting run refuses it: review the
   change, then rebuild.
 
-Outside TUnit, `InlineSnapshotEvaluator.EvaluateAsync(actualContent, site, options)` in the core package does the same
+Outside a test, `InlineSnapshotEvaluator.EvaluateAsync(actualContent, site, options)` in the core package does the same
 (an overload with a `bool acceptMode` decides accept mode instead of the environment). An `InlineSnapshotSite` carries
-the call: `MethodName`, `FilePath`, `LineNumber`, `MemberName`, `Expected` and `ExpectedExpression`, which an adapter
-fills from the caller attributes of its own entry method. The content is passed after any scrubbers, and
+the call: `MethodName`, `FilePath`, `LineNumber`, `MemberName`, `Expected` and `ExpectedExpression`, which
+`MatchesInlineSnapshot` fills from its caller attributes. The content is passed after any scrubbers, and
 `InlineSnapshotResult` (`Outcome`, `IsPass`, `Describe()`) gives the outcome and the failure text.
 
 ## Generated blocks in documents
@@ -1139,7 +1265,7 @@ environment variables a manual lists, a register rendered as Markdown. `MatchesD
 beginMarker, endMarker)` compares such a block with the lines between two marker lines of the document, and accept
 mode writes it there, so the document stays in step with its source and each change to it is reviewed like any other.
 
-```csharp
+```csharp TUnit NUnit
 using System.Text;
 
 [Test]
@@ -1216,7 +1342,7 @@ The document carries the two marker lines, and the block between them:
   is not valid text in its encoding throws an `InvalidDataException`, because a rewrite would change bytes outside the
   block.
 
-Outside TUnit, `DocumentBlockEvaluator.EvaluateAsync(actualBlock, documentPath, beginMarker, endMarker)` in the core
+Outside a test, `DocumentBlockEvaluator.EvaluateAsync(actualBlock, documentPath, beginMarker, endMarker)` in the core
 package does the same (an overload with a `bool acceptMode` decides accept mode instead of the environment), and
 `DocumentBlockResult.Describe()` gives the failure text.
 
@@ -1224,7 +1350,7 @@ package does the same (an overload with a `bool acceptMode` decides accept mode 
 
 **Pin a public API surface (the headline use case):**
 
-```csharp
+```csharp TUnit
 using PublicApiGenerator;
 
 [Test]
@@ -1239,7 +1365,7 @@ public async Task Public_api_surface_matches_baseline()
 
 **Pin a rendered-text artifact (e.g., audit log, generated SQL, formatted report):**
 
-```csharp
+```csharp TUnit NUnit
 [Test]
 public async Task Order_audit_log_matches()
 {
@@ -1252,7 +1378,7 @@ public async Task Order_audit_log_matches()
 
 **Multiple snapshots in one test:**
 
-```csharp
+```csharp TUnit NUnit
 [Test]
 public async Task Order_lifecycle_states_match()
 {
@@ -1269,7 +1395,7 @@ public async Task Order_lifecycle_states_match()
 
 **Keep a short expected text in the test (inline snapshot):**
 
-```csharp
+```csharp TUnit NUnit
 [Test]
 public async Task Status_line_of_a_shipped_order()
 {
@@ -1302,11 +1428,11 @@ await Assert.That(actual).MatchesSnapshot(options);
 await Assert.That(actual).MatchesSnapshotFile("Snapshots/Shared/StatusTable.expected.txt");
 ```
 
-**Parameterized tests with `[Arguments]`: per-row baselines:**
+**Data rows: a baseline per row:**
 
-For parameterized tests, the default file resolver hashes the row's argument values (SHA-256, first 8 hex characters) and appends the hash to the snapshot file name, so method-level `[Arguments]` rows get their own baseline files instead of overwriting one another. Class-level `[Arguments]` (constructor arguments) are hashed too, so each class row gets its own file: `{TestClassName}.{ClassArgsHash8}.{TestMethodName}` plus `.{ArgsHash8}` for method arguments. The core exposes this as the five-parameter `SnapshotFileResolver.ResolveByTest(snapshotsDirectory, testClassName, testClassArguments, testMethodName, testMethodArguments)` overload; the four-parameter one is unchanged. Only value-like class arguments count: strings, booleans, characters, `Type` values, numbers and other `IFormattable` values, enums, `null`, and arrays or other collections that implement the non-generic `ICollection` (such as `List<T>`) of these. Any other argument, such as a `[ClassDataSource]` fixture, a lazy sequence or a `HashSet<T>` (it implements only the generic `ICollection<T>`), is skipped without being enumerated (its `ToString` is not a stable key), and a collection that holds one non-value-like element, such as a dictionary with entries, is skipped as a whole; a class with no value-like class argument keeps the name `{TestClassName}.{TestMethodName}`. Before 0.9.0 class arguments were not hashed and class rows shared one file, so re-accept those rows. An explicit name (`.WithName(...)`) replaces the whole default name and gets no argument hash. Stringification uses `CultureInfo.InvariantCulture` for `IFormattable` values, so the same arguments produce the same hash across developer machines and CI regardless of current culture. That holds for the value types listed above. A row of any other type uses that type's own `ToString`, and the `ToString` of a record, a tuple or a `KeyValuePair` formats a number or a date it holds with the current culture, so such a row can get a different file name on a machine with another culture; use `.WithName(...)` or pass the row as a string. Collection arguments (arrays and other enumerables) are expanded element-by-element, and recursively for nested collections, so two rows that differ only inside a collection get distinct files. The argument texts are joined with `|` without escaping, so rows whose texts are equal share one file, for example `null` and the string `"null"`, or `("a|b", "c")` and `("a", "b|c")`; give such rows names of their own with `.WithName(...)`.
+For a test with data rows (`[Arguments]` in TUnit, `[DataRow]` in MSTest, `[TestCase]` in NUnit, `[InlineData]` in xUnit.net, and every other source of rows), the default name ends with a hash of the values of the row (the first 8 hex characters of a SHA-256), so each row has a baseline file of its own. An explicit name (`.WithName(...)`) replaces the whole default name and gets no hash.
 
-```csharp
+```csharp TUnit
 [Test]
 [Arguments("alpha", 200)]
 [Arguments("beta", 404)]
@@ -1323,11 +1449,63 @@ Baselines committed under `Snapshots/` carry names of the form:
 {TestClassName}.{TestMethodName}.{ArgsHash8}.expected.txt
 ```
 
-For example, the two rows above produce two distinct files such as
-`Snapshots/Foo.Response_for_each_route_matches.7A3F1B2C.expected.txt` and
-`Snapshots/Foo.Response_for_each_route_matches.D9E0A4B5.expected.txt`. The hash is computed from argument **values** in declaration order, so it is stable across runs and across machines (`InvariantCulture` is used for `IFormattable` types). Changing any value or reordering the values in the `[Arguments]` attribute changes the hash and requires renaming the committed baseline. Renaming the C# method parameters (without touching the values passed via `[Arguments]`) does **not** affect the hash. The argument types themselves do not appear in the file name; if two rows happen to stringify to the same byte sequence under `InvariantCulture`, they collide (a documented edge case for callers using custom types whose `ToString()` is not unique per value, or two differently-typed arguments whose values stringify identically).
+The two rows above have the files `Snapshots/Foo.Response_for_each_route_matches.A4253AC1.expected.txt` and
+`Snapshots/Foo.Response_for_each_route_matches.51AFACAC.expected.txt`. A test without rows, or a row without values, has no
+hash: `{TestClassName}.{TestMethodName}.expected.txt`.
 
-When a row's argument list is empty (no `[Arguments]` on the method, or `[Arguments()]` with no values), no hash is appended and the file name is `{TestClassName}.{TestMethodName}.expected.txt` as for non-parameterized tests.
+What the hash is made of:
+
+- **The values, in the order of the parameters.** Another value or another order is another hash, and the committed baseline
+  then needs its new name. The names of the parameters and the types of the values are not part of it.
+- **Numbers, dates and other `IFormattable` values** are formatted with `CultureInfo.InvariantCulture`, so a row has the same
+  file name on every machine and in CI. A value of another type gives its own `ToString()`, and that of a record, a tuple or
+  a `KeyValuePair` formats a number or a date it holds with the current culture. Such a row can get another file name on a
+  machine with another culture: use `.WithName(...)`, or pass the row as a string. In xUnit.net, a string for a `decimal`
+  parameter depends on the culture too: see the exceptions below.
+- **Collections** (arrays and other enumerables) count element by element, and so do the collections in them, so two rows
+  that differ only inside a collection have files of their own.
+- **Rows with equal texts share one file.** The texts of the values are joined with `|` without escaping, so `null` and the
+  string `"null"` are equal, as are `("a|b", "c")` and `("a", "b|c")`, and two values whose `ToString()` gives the same text.
+  In NUnit, so are two rows with the same values and other `TypeArgs`, when each row has a value of its own types, as in
+  `[TestCase(1, 2, TypeArgs = [typeof(int)])]` and `[TestCase(1, 2, TypeArgs = [typeof(long)])]`. Give such rows names of
+  their own with `.WithName(...)`.
+- **The arguments of the test class** (constructor arguments, as with `[Arguments]` on a TUnit class or `[TestFixture(...)]`
+  in NUnit) have a hash of their own, before the name of the method:
+  `{TestClassName}.{ClassArgsHash8}.{TestMethodName}`, and `.{ArgsHash8}` after it for a data row. Only value-like ones count:
+  strings, booleans, characters, `Type` values, numbers and other `IFormattable` values, enums, `null`, and arrays or other
+  collections that implement the non-generic `ICollection` (such as `List<T>`) of these. Any other argument, such as a
+  `[ClassDataSource]` fixture, a lazy sequence or a `HashSet<T>` (it implements only the generic `ICollection<T>`), is skipped
+  without being enumerated, as its `ToString()` is not a stable key. A collection that holds one such element, such as a
+  dictionary with entries, is skipped as a whole. A class that is not generic and has no value-like argument keeps the name
+  without a class hash. Before 0.9.0 class arguments were not hashed and class rows shared one file: accept those rows again.
+- **The type arguments of a generic test class** are hashed with its arguments *(v0.13.0+)*, so `StoreTests<int>` and
+  `StoreTests<string>` have files of their own, as in ``StoreTests`1.1A4C5B3F.Loads.expected.txt``.
+- **The type arguments of a generic test method** are part of the hash when the row does not show them *(v0.13.0+)*: without
+  arguments, with `TypeArgs` in NUnit for a type that no argument has, and with `[GenerateGenericTest]` on the test or its
+  class in TUnit. TUnit gives the names of these types without their namespace, so two types with one name share a file: use
+  `.WithName(...)` there.
+
+The name of a row is the same in every test framework, with these exceptions:
+
+- **An optional parameter that the row leaves out, and a `params` parameter.** TUnit and MSTest hash the values that the row
+  itself has: the default value is not part of the hash, and the values of a `params` parameter count one by one. NUnit and
+  xUnit.net hash the default value and the array.
+- **A value of another type than its parameter.** NUnit and xUnit.net convert some values first and hash the result, where
+  TUnit hashes the value of the row:
+  - A string for a `DateTime`, a `DateTimeOffset` or a `Guid` counts as the date or the `Guid` in both, and one for a
+    `DateOnly`, a `TimeSpan` or a `Uri` as that value in NUnit.
+  - In xUnit.net, `5` for a `DayOfWeek` counts as `Friday`, and `0.1f` for a `double` as `0.10000000149011612`. It reads a
+    string for a `decimal` with the culture of the machine: with a Dutch or German culture `"1.50"` is 150, and the file has
+    another name there.
+  - `1.50` for a `decimal` counts as `1.5`, but in TUnit with source generation as `1.50`.
+
+  Write a value of the parameter's type (`DayOfWeek.Friday`, `0.1`), a number without zeros at its end for a `decimal`
+  (`1.5`), or use `.WithName(...)`.
+- **A generic test method whose type arguments are part of the hash** has another file name in TUnit than in NUnit.
+
+Your own code gets the same names from the core:
+`SnapshotFileResolver.ResolveByTest(snapshotsDirectory, testClassName, testClassArguments, testMethodName, testMethodArguments)`,
+or the overload without the arguments of the class.
 
 **Reach for the curated `Scrubbers.Common` chain when the default three patterns are not enough:**
 
@@ -1403,7 +1581,7 @@ internal sealed class MyProtoRenderer : SnapshotRenderer<MyProto>
 await Assert.That(myProto).MatchesSnapshot(new MyProtoRenderer());
 ```
 
-The renderer is invoked once per `CheckAsync` call; its output is fed through any chained scrubbers and then through the standard snapshot pipeline. If the renderer throws, the failure message includes the thrown exception name and message (line breaks in the message are shown as `\r` and `\n`) rather than crashing the test runner. If the renderer returns `null`, the assertion fails with `"renderer returned null content"`.
+The renderer is invoked once per evaluation; its output is fed through any chained scrubbers and then through the standard snapshot pipeline. If the renderer throws, in TUnit the failure message includes the thrown exception name and message (line breaks in the message are shown as `\r` and `\n`); in the other frameworks the test ends with that exception. If the renderer returns `null`, the assertion fails.
 
 **Compose sibling family packages via the delegate overload (v0.4.0):**
 
@@ -1667,7 +1845,7 @@ The recipe is format-agnostic: the only per-format work is the decode step (`Par
 
 ## Comparison with Verify
 
-| Capability | `SnapshotAssertions.TUnit` | Verify |
+| Capability | `SnapshotAssertions` | Verify |
 |---|---|---|
 | Text snapshot (string -> file) | ✅ | ✅ |
 | Inline snapshots (expected text in the test source) | ✅ | ✅ |
@@ -1676,11 +1854,11 @@ The recipe is format-agnostic: the only per-format work is the decode step (`Par
 | IDE-integrated diff display | ❌ (relies on file paths in failure message) | ✅ |
 | `Microsoft.CodeCoverage` Linux compatibility | ✅ | ❌ ([TUnit#4149](https://github.com/thomhurst/TUnit/discussions/4149)) |
 | AOT-compatible | ✅ | ⚠️ (some scenarios) |
-| TUnit-native via `[AssertionExtension]` | ✅ | ✅ via `Verify.TUnit` |
+| Assertions for TUnit, MSTest, NUnit and xUnit.net v3 | ✅ | ✅ (a package per framework) |
 | Coexists in the same project | ✅ | ✅ |
 
 **When to use which:** if you only need text-snapshot assertions and run coverage on Linux,
-prefer `SnapshotAssertions.TUnit`. The opt-in scrubbers (GUIDs, ISO 8601 timestamps, Unix-epoch-millis,
+prefer this package. The opt-in scrubbers (GUIDs, ISO 8601 timestamps, Unix-epoch-millis,
 custom regex) cover the common volatile-value cases via `WithScrubber()`: see [Scrubbers](#scrubbers-volatile-value-handling).
 If you need object-graph diffing or IDE-integrated diff display, use Verify (and accept the
 Linux coverage workaround). For auto-detection of arbitrary dynamic content (e.g. IP addresses,
@@ -1749,12 +1927,14 @@ For Verify features not listed here, open a [Discussion](https://github.com/John
 
 ## Troubleshooting
 
-### `MatchesSnapshot()` throws `InvalidOperationException` about no test context
+### `MatchesSnapshot()` throws an `InvalidOperationException` that no test is running
 
-The default-path resolver reads `TestContext.Current` to derive the test class and method
-names. `TestContext.Current` is null outside a `[Test]` method (e.g. in a `[Before(Test)]`
-hook running before the test method's context is established, or when the assertion is
-called from a non-TUnit harness).
+The default name is that of the running test, which the test framework gives. There is none in the setup of a class or an
+assembly, or in code that runs outside a test.
+
+TUnit is different: a hook of a class, an assembly or the session, such as `[Before(Class)]`, mostly runs as a part of one of
+the tests. `MatchesSnapshot()` without a name then takes the name of that test, which can be another one in the next run.
+Always pass a name in such a hook.
 
 **Fix:** pass an explicit name or path:
 
@@ -1857,25 +2037,25 @@ recorded belong to the compiled text, so accept mode rewrites only that text.
 rebuilds first.
 
 When the message says instead that the call holds another value, written by another test process, the two target
-frameworks (or the `[Arguments]` rows that run in both) produced different values for one call; when it says the call
+frameworks (or the data rows that run in both) produced different values for one call; when it says the call
 is in a form accept mode cannot read, write the value by hand. See [What accept mode refuses](#what-accept-mode-refuses).
 
 ## Design notes
 
 - **`MatchesSnapshot()` is post-mortem, not interactive.** It compares actual against the committed baseline and passes or throws; it never prompts or opens a diff window. The IDE provides the interactive diff from the `.expected.txt` / `.actual.txt` files the assertion writes, so the same code path runs identically locally and in CI.
 - **The CI guard is on by default and has one explicit opt-out.** Accept-mode is disabled whenever `CI` or `TF_BUILD` is truthy, regardless of `SNAPSHOT_ACCEPT`. Only `SNAPSHOT_ACCEPT_IN_CI=1`, set deliberately for a pipeline step that regenerates baselines, lifts it. An accidental override would mean silent baseline drift in committed history, which is exactly what the guard prevents.
-- **Default names use the simple class name** (`{TestClassName}.{TestMethodName}`), not the full namespace, to keep file names short and avoid path-length surprises. Pass an explicit name to disambiguate two same-named test classes. Every instantiation of a generic test class (`Foo<int>`, `Foo<string>`) also resolves to the same name, so a generic test class names its snapshots with `.WithName(...)`.
+- **Default names use the simple class name** (`{TestClassName}.{TestMethodName}`), not the full namespace, to keep file names short and avoid path-length surprises. Pass an explicit name to disambiguate two same-named test classes. A generic test class adds a hash of its type arguments, so `Foo<int>` and `Foo<string>` have baselines of their own.
 - **Target frameworks share baselines.** A test project that targets `net10.0` and `net11.0` runs each test once per framework with the same default name, so both runs read one baseline and write their `.actual.txt` into their own output folder. Accept mode, run for both at once by `dotnet test`, writes the same project file from both processes. That is safe when both frameworks produce the same content (each write is atomic and the content is the same). When the content depends on the framework, the last writer wins and the other framework fails on the next run, so give each framework a name of its own with `.WithName(...)`, one that includes the target framework.
-- **No `[CallerFilePath]`-based paths for baseline files.** It doesn't propagate through TUnit's generated assertion methods (the values point at the generated extension, not your call site), so baseline paths resolve from the binary directory, where the package's build targets copy the baselines.
-- **Inline snapshots use caller information in a hand-written extension.** `MatchesInlineSnapshot` is written by hand rather than generated from `[AssertionExtension]`, so its `[CallerFilePath]`, `[CallerLineNumber]`, `[CallerMemberName]` and `[CallerArgumentExpression]` parameters receive the test's call site. Accept mode finds the literal from them with a small C# scanner (comments, string and character literals, names and brackets), not with the Roslyn compiler, so the package stays without dependencies, trimmable and AOT-compatible.
+- **No `[CallerFilePath]`-based paths for baseline files.** In TUnit it doesn't propagate through the generated assertion methods (the values point at the generated extension, not your call site), so in every framework baseline paths resolve from the binary directory, where the package's build targets copy the baselines.
+- **Inline snapshots use caller information in a hand-written extension.** For TUnit, `MatchesInlineSnapshot` is written by hand rather than generated from `[AssertionExtension]`, so its `[CallerFilePath]`, `[CallerLineNumber]`, `[CallerMemberName]` and `[CallerArgumentExpression]` parameters receive the test's call site. Accept mode finds the literal from them with a small C# scanner (comments, string and character literals, names and brackets), not with the Roslyn compiler, so the package needs no other library for it, and stays trimmable and AOT-compatible.
 - **Line endings are not compared by default.** The same output differs in line endings per operating system when it is built with `Environment.NewLine`, and the same baseline differs per checkout when Git converts line endings (`core.autocrlf`). Comparing them made a test fail on one machine and pass on another for a difference that is rarely the point of the test. Trailing whitespace and the final newline are still compared, and `LineEndingMode = Ordinal` compares line endings where they are the contract.
 
 ## Stability intent (pre-1.0)
 
 The 0.x series may include breaking changes on minor-version bumps. Concretely:
 
-- The **public types and members** documented above (`SnapshotAssertion`, the
-  `MatchesSnapshot*` extensions, `SnapshotOptions` and the four enum types,
+- The **public types and members** documented above (`SnapshotAssertion`, `SnapshotCheck<T>`, `InlineSnapshotCheck`,
+  `DocumentBlockCheck`, the `MatchesSnapshot*` extensions, `SnapshotOptions` and the four enum types,
   `SnapshotComparer`, `SnapshotEvaluator`, `SnapshotFileResolver`, `SnapshotAcceptMode`,
   `LineDiffRenderer`, `SnapshotResult`, `SnapshotMatchOutcome`, `SnapshotPaths`,
   `SnapshotException`, `DocumentBlockAssertion`, `MatchesDocumentBlock`, `DocumentBlockEvaluator`,
@@ -1919,6 +2099,8 @@ For per-package release notes:
 - [MetricsAssertions.TUnit CHANGELOG](https://github.com/JohnVerheij/MetricsAssertions.TUnit/blob/main/CHANGELOG.md)
 
 ## Pair with
+
+These packages are for TUnit.
 
 - **[`LogAssertions.TUnit`](https://www.nuget.org/packages/LogAssertions.TUnit/)**: fluent
   log assertions over `Microsoft.Extensions.Logging.Testing.FakeLogCollector`. Use

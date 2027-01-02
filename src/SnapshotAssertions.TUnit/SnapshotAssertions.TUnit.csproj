@@ -11,8 +11,8 @@
     <IsPackable>true</IsPackable>
     <PackageId>SnapshotAssertions.TUnit</PackageId>
     <ProductName>SnapshotAssertions.TUnit</ProductName>
-    <Version>0.12.0</Version>
-    <PackageValidationBaselineVersion>0.11.0</PackageValidationBaselineVersion>
+    <Version>0.13.0-preview.1</Version>
+    <PackageValidationBaselineVersion>0.12.0</PackageValidationBaselineVersion>
     <Authors>John Verheij</Authors>
     <Copyright>Copyright (c) 2026 John Verheij</Copyright>
     <Description>TUnit-native text-snapshot assertions using [AssertionExtension]. Provides Assert.That(actual).MatchesSnapshot() / .MatchesSnapshotFile() with line-based diff display, accept-via-environment-variable workflow, and CI guard, and MatchesDocumentBlock() for a generated block between two marker lines of a document, such as a table in a Markdown file. MatchesInlineSnapshot() keeps a short expected text in the test itself and writes it there on accept. Baselines are plain-text files at any path, so existing golden files work as they are. AOT-compatible, trimmable, no reflection. Designed for API-surface verification and small text snapshots; coexists with Verify for object-graph cases.</Description>
@@ -82,7 +82,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The adapter's internal helpers (e.g. SnapshotAssertionImpl.ResolvePaths) are
+    <!-- The adapter's internal helpers (e.g. SnapshotAssertionImpl.CurrentTest) are
          exercised indirectly through MatchesSnapshot from the test project, but the
          defensive throw-on-no-test-context path cannot be hit from inside a [Test] method
          because TestContext.Current is always set there. Granting visibility to the test
@@ -97,17 +97,6 @@
          'can I use this in 60 seconds' view, so the package ships a shorter README that links
          out to the full reference on GitHub. -->
     <None Include="README.md" Pack="true" PackagePath="/" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- NuGet auto-imports the build folder targets file named after the package for a direct reference and
-         the buildTransitive folder one for direct and transitive references. The real targets
-         (the Snapshots/*.expected.txt copy to output and the project-directory runtime option) ship under
-         buildTransitive/, so a consumer reaching the package through a helper project gets them too.
-         build/ ships a one-line forwarding file that imports the buildTransitive copy, so a direct reference
-         does not evaluate it twice. Consumers write no csproj wiring. -->
-    <None Include="build/SnapshotAssertions.TUnit.targets" Pack="true" PackagePath="build/" />
-    <None Include="buildTransitive/SnapshotAssertions.TUnit.targets" Pack="true" PackagePath="buildTransitive/" />
   </ItemGroup>
 
 </Project>

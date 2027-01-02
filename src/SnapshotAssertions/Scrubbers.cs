@@ -57,7 +57,7 @@ public static partial class Scrubbers
     /// <summary>Replaces ISO 8601 timestamps (e.g. <c>2026-05-07T13:45:30Z</c>,
     /// <c>2026-05-07T13:45:30.123+02:00</c>) with <c>&lt;iso8601:N&gt;</c>; recurring timestamps
     /// share an index. Comparison is ordinal (different precisions or offsets get different
-    /// indices).</summary>
+    /// indices). A plus sign that JSON has as <c>\u002B</c> is the same as <c>+</c>.</summary>
     public static SnapshotScrubber Iso8601Timestamp { get; } = new Iso8601TimestampScrubber();
 
     /// <summary>Replaces 13-digit Unix-epoch-milliseconds numbers (the post-2001 range, up to
@@ -329,13 +329,16 @@ public static partial class Scrubbers
     {
         internal static readonly Regex Iso8601Pattern = Iso8601Regex();
 
+        /// <summary>The plus sign as the default encoder of System.Text.Json writes it in a string.</summary>
+        private const string EscapedPlus = @"\u002B";
+
         public override string Apply(string input, SnapshotScrubberState state)
         {
             ArgumentNullException.ThrowIfNull(input);
             ArgumentNullException.ThrowIfNull(state);
             return Iso8601Pattern.Replace(input, m =>
             {
-                var idx = state.GetOrAssignIndex("iso8601", m.Value);
+                var idx = state.GetOrAssignIndex("iso8601", m.Value.Replace(EscapedPlus, "+", StringComparison.OrdinalIgnoreCase));
                 return string.Create(CultureInfo.InvariantCulture, $"<iso8601:{idx}>");
             });
         }
@@ -346,8 +349,9 @@ public static partial class Scrubbers
         // Trailing \b prevents partial matches against tokens like `2026-05-07T13:45:30Zsuffix`
         // or `2026-05-07T13:45:30+02:003`: a missing end boundary would otherwise scrub the
         // valid prefix and leave the trailing word characters dangling.
+        // The default encoder of System.Text.Json writes the plus sign of a text as \u002B.
         [GeneratedRegex(
-            @"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\b",
+            @"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|(?:[+-]|\\u002[Bb])\d{2}:\d{2})\b",
             RegexOptions.NonBacktracking | RegexOptions.CultureInvariant)]
         private static partial Regex Iso8601Regex();
     }

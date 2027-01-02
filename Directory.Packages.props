@@ -7,16 +7,31 @@
 
   <ItemGroup>
     <!-- Alphabetical to satisfy dpfa Proj0024 (and to make diffs predictable).
-         SnapshotAssertions core has zero NuGet dependencies beyond BCL: it only does file I/O,
-         string comparison, and rendering. The list below covers the TUnit adapter, snapshot
-         and smoke tests, and pack-time tooling (SBOM, SourceLink, PublicApiGenerator). -->
+         CoreAssertions is the only dependency of the SnapshotAssertions core: Assert.That(value) and the running test,
+         the same in MSTest, NUnit and xUnit.net. The rest of the list covers the TUnit adapter, the test projects of the
+         other test frameworks, and pack-time tooling (SBOM, SourceLink, PublicApiGenerator). -->
+    <PackageVersion Include="CoreAssertions" Version="0.1.0" />
+    <PackageVersion Include="CoreAssertions.MSTest" Version="0.1.0" />
+    <PackageVersion Include="CoreAssertions.NUnit" Version="0.1.0" />
+    <PackageVersion Include="CoreAssertions.Xunit" Version="0.1.0" />
+    <PackageVersion Include="CoreAssertions.Xunit.Aot" Version="0.1.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" />
     <PackageVersion Include="Microsoft.Sbom.Targets" Version="4.1.13" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
+    <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
+    <PackageVersion Include="MSTest.Analyzers" Version="4.5.3" />
+    <PackageVersion Include="MSTest.TestAdapter" Version="4.5.3" />
+    <PackageVersion Include="MSTest.TestFramework" Version="4.5.3" />
+    <PackageVersion Include="NUnit" Version="5.1.0" />
+    <PackageVersion Include="NUnit.Analyzers" Version="4.17.0" />
+    <PackageVersion Include="NUnit3TestAdapter" Version="6.4.0" />
     <PackageVersion Include="PublicApiGenerator" Version="11.5.4" />
     <PackageVersion Include="TUnit" Version="1.96.0" />
     <PackageVersion Include="TUnit.Assertions" Version="1.96.0" />
     <PackageVersion Include="TUnit.Core" Version="1.96.0" />
+    <PackageVersion Include="xunit.analyzers" Version="2.4.0" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="xunit.v3.aot" Version="4.0.4" />
   </ItemGroup>
 
   <!-- Analyzer pack (applied to every project automatically via GlobalPackageReference) -->

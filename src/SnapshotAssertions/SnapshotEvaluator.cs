@@ -17,8 +17,8 @@ namespace SnapshotAssertions;
 /// <remarks>
 /// The evaluator is the integration point between the pure helpers (<see cref="SnapshotComparer"/>,
 /// <see cref="SnapshotAcceptMode"/>, <see cref="LineDiffRenderer"/>, <see cref="SnapshotFileResolver"/>)
-/// and the filesystem. Test-framework adapters call <see cref="EvaluateAsync(string, SnapshotPaths, SnapshotOptions, CancellationToken)"/> and translate
-/// the returned <see cref="SnapshotResult"/> into their framework's pass/fail vocabulary.
+/// and the filesystem. <c>MatchesSnapshot(...)</c> does this comparison and gives the result to the test framework. Code that is
+/// not a test calls <see cref="EvaluateAsync(string, SnapshotPaths, SnapshotOptions, CancellationToken)"/>.
 /// <para>
 /// A match deletes an actual file that was written before this process started. A later one stays, as the message of a failed
 /// comparison can point to it. The write time of the file tells the two apart, so one that another process writes at about the

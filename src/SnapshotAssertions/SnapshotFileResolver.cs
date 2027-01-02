@@ -28,7 +28,7 @@ public static class SnapshotFileResolver
     public const string ActualExtension = ".actual.txt";
 
     /// <summary>The default subdirectory, relative to the test binary's directory, where baselines are read
-    /// from and actual files are written. The TUnit adapter's accept mode writes baselines to the source-tree folder
+    /// from and actual files are written. The accept mode of the assertions writes baselines to the source-tree folder
     /// of the same name instead (<see cref="TryResolveSourceSnapshotsDirectory"/>).</summary>
     public const string DefaultSnapshotsFolder = "Snapshots";
 
@@ -103,7 +103,7 @@ public static class SnapshotFileResolver
     /// <returns>The expected and actual paths.</returns>
     /// <remarks>
     /// This overload hashes only the method arguments; to include class-level (constructor) arguments, use the
-    /// overload that takes <c>testClassArguments</c>, which the TUnit adapter calls.
+    /// overload that takes <c>testClassArguments</c>, which <c>MatchesSnapshot()</c> uses.
     /// The argument texts are joined without escaping, so two rows whose texts are equal share one name, for
     /// example <see langword="null"/> and the string <c>"null"</c>, or the rows <c>("a|b", "c")</c> and
     /// <c>("a", "b|c")</c>; resolve such rows with <see cref="ResolveByName"/> and a name of your own.
@@ -372,7 +372,7 @@ public static class SnapshotFileResolver
     /// <summary>
     /// Resolves the <em>source-tree</em> snapshots directory: the committable
     /// <c>Snapshots/</c> folder that lives next to the test project file, rather than the
-    /// runtime copy under <c>bin/</c>. Used by the TUnit adapter's accept mode so that an accepted baseline is
+    /// runtime copy under <c>bin/</c>. Used by the accept mode of the assertions so that an accepted baseline is
     /// written where it is committed and read from, not into the build output where it is
     /// discarded on the next clean.
     /// </summary>
@@ -388,12 +388,12 @@ public static class SnapshotFileResolver
     /// layout (<c>bin/</c> under the project), that ancestor is the test project, the directory the build's
     /// include glob is relative to, so the accept write lands in the exact folder the next build copies back
     /// into <c>bin/</c>. An output directory outside the project folder (for example
-    /// <c>UseArtifactsOutput</c>) finds no project or an unrelated one higher up; the TUnit adapter therefore
-    /// prefers the project directory its build targets record and uses this walk only as the fallback.
+    /// <c>UseArtifactsOutput</c>) finds no project or an unrelated one higher up; the assertions therefore
+    /// prefer the project directory that the package's build targets record and use this walk only as the fallback.
     /// </para>
     /// <para>
     /// When no ancestor project file can be found (for example, a single-file publish where the
-    /// source tree is not present), the method returns <see langword="null"/>: the TUnit adapter falls
+    /// source tree is not present), the method returns <see langword="null"/>: the assertions fall
     /// back to the <c>Snapshots/</c> folder in <see cref="AppContext.BaseDirectory"/> so accept-mode still produces
     /// a file, even if it is not in the source tree.
     /// </para>

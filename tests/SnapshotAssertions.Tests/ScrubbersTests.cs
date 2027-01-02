@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -99,6 +100,23 @@ internal sealed class ScrubbersTests
         var input = "a=2026-05-07T13:45:30Z b=2026-05-07T13:45:31Z c=2026-05-07T13:45:30Z";
         var output = Scrubbers.Iso8601Timestamp.Apply(input, state);
         await Assert.That(output).IsEqualTo("a=<iso8601:0> b=<iso8601:1> c=<iso8601:0>");
+    }
+
+    /// <summary>JSON that is read and written again has the plus sign of a text as an escape, as the default encoder does.</summary>
+    [Test]
+    public async Task Iso8601_JsonEscapedPlus_IsTheSameTimestamp(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string Json = """{"at":"2026-05-07T13:45:30.123+02:00","until":"2026-05-07T14:45:30+02:00"}""";
+        using var document = JsonDocument.Parse(Json);
+        var written = JsonSerializer.Serialize(document.RootElement);
+        await Assert.That(written).Contains(@"\u002B02:00");
+        var output = Scrubbers.Iso8601Timestamp.Apply(written + "\n" + Json + "\n" + written.Replace("002B", "002b", StringComparison.Ordinal), new SnapshotScrubberState());
+        await Assert.That(output).IsEqualTo("""
+            {"at":"<iso8601:0>","until":"<iso8601:1>"}
+            {"at":"<iso8601:0>","until":"<iso8601:1>"}
+            {"at":"<iso8601:0>","until":"<iso8601:1>"}
+            """.ReplaceLineEndings("\n"));
     }
 
     // ----- UnixEpochMillis scrubber -----

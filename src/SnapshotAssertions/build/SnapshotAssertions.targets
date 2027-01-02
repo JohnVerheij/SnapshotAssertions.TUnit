@@ -6,6 +6,6 @@
 -->
 <Project>
 
-  <Import Project="$(MSBuildThisFileDirectory)../buildTransitive/SnapshotAssertions.TUnit.targets" />
+  <Import Project="$(MSBuildThisFileDirectory)../buildTransitive/SnapshotAssertions.targets" />
 
 </Project>

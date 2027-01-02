@@ -1,7 +1,8 @@
 <!--
-  Auto-imported by NuGet when a project references SnapshotAssertions.TUnit, directly or through
-  another project or package. The package ships this file under buildTransitive/, and a small
-  build/SnapshotAssertions.TUnit.targets imports it, so a direct reference evaluates it once.
+  Auto-imported by NuGet when a project references SnapshotAssertions, directly or through another
+  project or package, such as SnapshotAssertions.TUnit. The package ships this file under
+  buildTransitive/, and a small build/SnapshotAssertions.targets imports it, so a direct reference
+  evaluates it once.
   NuGet includes the file in the consuming csproj's MSBuild evaluation. Result: consumers don't
   write any csproj wiring; .expected.txt files committed
   under their project's Snapshots/ folder are automatically copied to the test binary's
@@ -28,7 +29,10 @@
 
   <ItemGroup Condition="'$(SnapshotAssertionsAutoIncludeSnapshots)' != 'false'">
     <RuntimeHostConfigurationOption Include="SnapshotAssertions.CopiesBaselines" Value="true" />
-    <None Include="Snapshots\**\*.expected.txt"
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(SnapshotAssertionsAutoIncludeSnapshots)' != 'false'">
+    <None Include="Snapshots/**/*.expected.txt"
           CopyToOutputDirectory="PreserveNewest"
           Visible="false" />
   </ItemGroup>

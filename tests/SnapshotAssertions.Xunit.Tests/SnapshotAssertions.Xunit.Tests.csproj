@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests the snapshot assertions in xUnit.net, on Microsoft.Testing.Platform. -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>SnapshotAssertions.Xunit.Tests</RootNamespace>
+    <AssemblyName>SnapshotAssertions.Xunit.Tests</AssemblyName>
+
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <!-- Proj0452 asks for Microsoft.NET.Test.Sdk, which is VSTest; this project runs on Microsoft.Testing.Platform. -->
+    <NoWarn>$(NoWarn);Proj0452</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CoreAssertions.Xunit" />
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+    <PackageReference Include="xunit.analyzers" PrivateAssets="all" />
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/SnapshotAssertions/SnapshotAssertions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/AcceptModeOff.cs" Link="AcceptModeOff.cs" />
+    <Compile Include="../Shared/Order.cs" Link="Order.cs" />
+  </ItemGroup>
+
+  <!-- What NuGet does for a consumer of the package: copy the snapshots and record the project's directory. -->
+  <Import Project="../../src/SnapshotAssertions/buildTransitive/SnapshotAssertions.targets" />
+
+</Project>

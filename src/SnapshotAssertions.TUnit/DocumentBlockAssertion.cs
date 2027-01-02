@@ -54,37 +54,12 @@ public sealed class DocumentBlockAssertion : Assertion<string>
 
         // An unknown project directory for a relative path, invalid markers, and IO failures propagate to the test
         // runner rather than being downgraded to a failed assertion: they are misuse or environment signals.
-        var path = ResolveDocumentPath(_documentPath, SnapshotAssertionImpl.GetProjectDirectory());
+        var path = SnapshotLocator.ResolveDocumentPath(_documentPath, SnapshotLocator.GetProjectDirectory());
         var result = await DocumentBlockEvaluator.EvaluateAsync(
             content, path, _beginMarker, _endMarker, SnapshotAssertionImpl.TestCancellationToken()).ConfigureAwait(false);
-        return result.IsPass ? AssertionResult.Passed : AssertionResult.Failed(result.Describe());
+        return SnapshotAssertionImpl.Result(result.IsPass ? null : result.Describe());
     }
 
     /// <inheritdoc />
     protected override string GetExpectation() => "to match the block between the document's markers";
-
-    /// <summary>
-    /// Resolves the document path: a fully qualified path as it is, any other against the test project's directory,
-    /// which the package's build targets record (on Windows, <c>\docs\x.md</c> takes that directory's drive).
-    /// </summary>
-    /// <param name="documentPath">The document path as passed.</param>
-    /// <param name="projectDirectory">The test project's directory, or <see langword="null"/> when unknown.</param>
-    /// <returns>The full path.</returns>
-    /// <exception cref="InvalidOperationException">The path is relative and the project directory is unknown.</exception>
-    internal static string ResolveDocumentPath(string documentPath, string? projectDirectory)
-    {
-        if (Path.IsPathFullyQualified(documentPath))
-            return Path.GetFullPath(documentPath);
-
-        if (projectDirectory is null)
-        {
-            throw new InvalidOperationException(
-                "MatchesDocumentBlock resolves the relative path '" + MessageText.EscapeLineBreaks(documentPath) + "' against the test " +
-                "project's directory, which the package's build targets record as the runtime option " +
-                SnapshotAssertionImpl.ProjectDirectoryKey + "; this run has no such directory (the option is missing, or the " +
-                "directory does not exist). Pass an absolute path.");
-        }
-
-        return Path.GetFullPath(documentPath, projectDirectory);
-    }
 }

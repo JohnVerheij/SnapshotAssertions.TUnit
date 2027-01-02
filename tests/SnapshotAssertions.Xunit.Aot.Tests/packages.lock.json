@@ -1,0 +1,385 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "CoreAssertions.Xunit.Aot": {
+        "type": "Direct",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "5F0bMgWotwJnAoWyih4D7ilyeRuqAWwEC+Mfs7HDGB1BmGOkyLt58x1KeVVGPlh9nFcedWPEsIhwmJD+rZXGhw==",
+        "dependencies": {
+          "CoreAssertions": "0.1.0",
+          "xunit.v3.assert.aot": "4.0.4",
+          "xunit.v3.extensibility.core.aot": "4.0.4"
+        }
+      },
+      "DotNetProjectFile.Analyzers": {
+        "type": "Direct",
+        "requested": "[1.21.0, )",
+        "resolved": "1.21.0",
+        "contentHash": "nPsPpcZkpKC8x7B52yxPLFgKx+rlx8jTW8hW+1SNFaYOacm7AXibkYfqwVN7Elzl59RivqECU8ItgpEFzKdnqQ=="
+      },
+      "Meziantou.Analyzer": {
+        "type": "Direct",
+        "requested": "[3.0.367, )",
+        "resolved": "3.0.367",
+        "contentHash": "DJSRffp4TBACMpUWYfzAW0zrztDsCWw563T2QpwH1cQG3mJ7/vSK/9o2fc4AINGBTxOuCAHCj8ymcWvR5/n7ow=="
+      },
+      "Microsoft.Testing.Extensions.CodeCoverage": {
+        "type": "Direct",
+        "requested": "[18.12.0, )",
+        "resolved": "18.12.0",
+        "contentHash": "BST/sWYpKk9OXO7Yxktcg6FWORRsHU0EdCbMwZ7d3OqJsMKlrNHIZ30g0Ib4k5T5acJYXRBmg9mNrTU/N6cy1g==",
+        "dependencies": {
+          "Microsoft.DiaSymReader": "2.2.10",
+          "Microsoft.Extensions.DependencyModel": "10.0.10",
+          "Microsoft.Testing.Platform": "2.5.0",
+          "Mono.Cecil": "0.11.6"
+        }
+      },
+      "Microsoft.VisualStudio.Threading.Analyzers": {
+        "type": "Direct",
+        "requested": "[18.13.4, )",
+        "resolved": "18.13.4",
+        "contentHash": "R/EkzNp9FRxDC5m81PVtytvlXgy04CKEv6YL4gvcooK1/UcfFfMyN6dec27O4kcmRc7dhooZZ2jkRsE2Ajv9uw=="
+      },
+      "Roslynator.Analyzers": {
+        "type": "Direct",
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "lFppVWAiTJexpalVIBajH9A1zltVqcmke3cugu59PEGO0DMr4VrfOzW0ZlUs8a8hsFojbgUQF/aqltTzMjnewA=="
+      },
+      "SonarAnalyzer.CSharp": {
+        "type": "Direct",
+        "requested": "[10.38.0.16364, )",
+        "resolved": "10.38.0.16364",
+        "contentHash": "lbXCnpHwv0jJ0eqmkQ4IPxdS3ZQg82m0lTTLA3KZlds+m2rwziTBYwnjGAbM+nrmq/vdZoHV6dY52PeT2kJhOw=="
+      },
+      "xunit.analyzers": {
+        "type": "Direct",
+        "requested": "[2.4.0, )",
+        "resolved": "2.4.0",
+        "contentHash": "fJIX+GT2UvWVSQZao3edfm39+zRfOHbXVJoU/c0OON2C3fuyO2UWXqvwd/GfDeKbsmNAkHyS34VWtQv0wnydJw=="
+      },
+      "xunit.v3.aot": {
+        "type": "Direct",
+        "requested": "[4.0.4, )",
+        "resolved": "4.0.4",
+        "contentHash": "0T0ud18f07fhDzzQImeff+iLENGt3XQoUXLQ+VlODU45SaKTw/hPvG3cmFMaFGxshLc/AY7GUqhzZ+DI15LCrg==",
+        "dependencies": {
+          "xunit.v3.aot.mtp-v2": "[4.0.4]"
+        }
+      },
+      "Microsoft.ApplicationInsights": {
+        "type": "Transitive",
+        "resolved": "2.23.0",
+        "contentHash": "nWArUZTdU7iqZLycLKWe0TDms48KKGE6pONH2terYNa8REXiqixrMOkf1sk5DHGMaUTqONU2YkS4SAXBhLStgw=="
+      },
+      "Microsoft.DiaSymReader": {
+        "type": "Transitive",
+        "resolved": "2.2.10",
+        "contentHash": "zmGsm6b2y3STDa/Of7rdkkfTDV8VuGB8aCqIkLoJIQh5tL78K3zJ8OUyFKnfsaORXmGr9iOKwDkZfUjeXi+CwA=="
+      },
+      "Microsoft.Extensions.DependencyModel": {
+        "type": "Transitive",
+        "resolved": "10.0.10",
+        "contentHash": "rfZA1RjR021RPqSmIPovfz2aOd79TGqJ9BengbjnzIISOVwjLmuSDnhCMmiY/1c6iYvGolQ1iNGzkav0u11XEA=="
+      },
+      "Microsoft.Testing.Extensions.Telemetry": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "5BGGnfS4MRiftGjOhq7WAJqwf6NIpR8WbHidSFzxoJLMzLwERLDPsWO56VNeuKdhmwPrSSNrlNIXiRj40AeXTQ==",
+        "dependencies": {
+          "Microsoft.ApplicationInsights": "2.23.0",
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
+        }
+      },
+      "Microsoft.Testing.Extensions.TrxReport.Abstractions": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "Z/7g5CX3v4lk60s+QT52PS8SRiu9zNJ7KkICSAOea6UqIzDeGg6blXZO35LF1HKLwa8nITNKKRwHjEFBDBUD4g==",
+        "dependencies": {
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
+        }
+      },
+      "Microsoft.Testing.Platform": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "JG78yapjF3r3GUj5UWv3m6r4L5hhdusumlhSoO+bkUakMW4kAInn4q3ulnNy1tqNLiwfumFoukdd+NVGbC3A7g=="
+      },
+      "Microsoft.Testing.Platform.MSBuild": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "HmA8NReM+qPtk+CaYVT1WF24r0r0Xs1AXYItMZnjHysmv/5wtWvDamrIE8DCr/gCr4ZjptsmuV0ELoWHwY4l9w==",
+        "dependencies": {
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
+        }
+      },
+      "Mono.Cecil": {
+        "type": "Transitive",
+        "resolved": "0.11.6",
+        "contentHash": "f33RkDtZO8VlGXCtmQIviOtxgnUdym9xx/b1p9h91CRGOsJFxCFOFK1FDbVt1OCf1aWwYejUFa2MOQyFWTFjbA=="
+      },
+      "xunit.v3.aot.mtp-v2": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "b/YYqqTug3xonIgwmh9BC1XhyvOvjIBDxxUvh0V3LJ9ql1VtYSjuJBU1M/t1L4w8xGUHHoo/t1lIstTdbA5ydw==",
+        "dependencies": {
+          "xunit.analyzers": "2.4.0",
+          "xunit.v3.assert.aot": "[4.0.4]",
+          "xunit.v3.core.aot.mtp-v2": "[4.0.4]"
+        }
+      },
+      "xunit.v3.assert.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "1R1tNL3/4aarDcF0xPoSMEy1B6eWN/as+Q7OuV6+vgCgCPfJPk4x9NadG/2aHPNf2ZiE9iDfGP+DX1Vtp6yVLg=="
+      },
+      "xunit.v3.common.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "4DsoiShaFznPCLg+xV3xUBgwowXTqg6ZOm4BspEp7Js9VeyJq7YbQ1jLOlxpQM0mHcGp5VybnR3ZbeOHa/ZquA=="
+      },
+      "xunit.v3.core.aot.mtp-v2": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "IFkwNA4rP1nB6BTCtqRq7n3z28GNfqr52B2BreF/SHn1h+ZhwxiXYifJH1ochStjLpPZrdf3k/PoAlevpiIbDg==",
+        "dependencies": {
+          "Microsoft.Testing.Extensions.Telemetry": "2.5.3",
+          "Microsoft.Testing.Extensions.TrxReport.Abstractions": "2.5.3",
+          "Microsoft.Testing.Platform": "2.5.3",
+          "Microsoft.Testing.Platform.MSBuild": "2.5.3",
+          "xunit.v3.extensibility.core.aot": "[4.0.4]",
+          "xunit.v3.runner.inproc.console.aot": "[4.0.4]"
+        }
+      },
+      "xunit.v3.extensibility.core.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "GxXGAKow1DxLqk03ngTeZJGUKDxrzPXVQUKDNR0JQ09ca1Uh/jrEz9yyWrpMeCcmvmVDsNJJAlUB9k/9ZBYtlA==",
+        "dependencies": {
+          "xunit.v3.common.aot": "[4.0.4]"
+        }
+      },
+      "xunit.v3.runner.common.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "/0ltIh72octJwAPlWAji/Ohngz2kmy2M1tzqVpxs9HmQuql7Gs/q8O46u+Vi1y4ZISpxkCjKYt4NakQ/araMwA==",
+        "dependencies": {
+          "xunit.v3.common.aot": "[4.0.4]"
+        }
+      },
+      "xunit.v3.runner.inproc.console.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "5yQ8RFN78T7nM6elInQCvIf3ZCBYVlYxd9B7RwHLQlDZMefBfK3qmhd6MDIILstqZYPC1BOHESwtETL+Yq7aMA==",
+        "dependencies": {
+          "xunit.v3.extensibility.core.aot": "[4.0.4]",
+          "xunit.v3.runner.common.aot": "[4.0.4]"
+        }
+      },
+      "snapshotassertions": {
+        "type": "Project",
+        "dependencies": {
+          "CoreAssertions": "[0.1.0, )"
+        }
+      },
+      "CoreAssertions": {
+        "type": "CentralTransitive",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "jncm4MV7dOv96dR/ak96NB692IFggEWJbc3H4O9WLPG838lXeNPa2hzMyTr3NMem5YJagPsYwicZhXb9/vNiPQ=="
+      }
+    },
+    "net11.0": {
+      "CoreAssertions.Xunit.Aot": {
+        "type": "Direct",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "5F0bMgWotwJnAoWyih4D7ilyeRuqAWwEC+Mfs7HDGB1BmGOkyLt58x1KeVVGPlh9nFcedWPEsIhwmJD+rZXGhw==",
+        "dependencies": {
+          "CoreAssertions": "0.1.0",
+          "xunit.v3.assert.aot": "4.0.4",
+          "xunit.v3.extensibility.core.aot": "4.0.4"
+        }
+      },
+      "DotNetProjectFile.Analyzers": {
+        "type": "Direct",
+        "requested": "[1.21.0, )",
+        "resolved": "1.21.0",
+        "contentHash": "nPsPpcZkpKC8x7B52yxPLFgKx+rlx8jTW8hW+1SNFaYOacm7AXibkYfqwVN7Elzl59RivqECU8ItgpEFzKdnqQ=="
+      },
+      "Meziantou.Analyzer": {
+        "type": "Direct",
+        "requested": "[3.0.367, )",
+        "resolved": "3.0.367",
+        "contentHash": "DJSRffp4TBACMpUWYfzAW0zrztDsCWw563T2QpwH1cQG3mJ7/vSK/9o2fc4AINGBTxOuCAHCj8ymcWvR5/n7ow=="
+      },
+      "Microsoft.Testing.Extensions.CodeCoverage": {
+        "type": "Direct",
+        "requested": "[18.12.0, )",
+        "resolved": "18.12.0",
+        "contentHash": "BST/sWYpKk9OXO7Yxktcg6FWORRsHU0EdCbMwZ7d3OqJsMKlrNHIZ30g0Ib4k5T5acJYXRBmg9mNrTU/N6cy1g==",
+        "dependencies": {
+          "Microsoft.DiaSymReader": "2.2.10",
+          "Microsoft.Extensions.DependencyModel": "10.0.10",
+          "Microsoft.Testing.Platform": "2.5.0",
+          "Mono.Cecil": "0.11.6"
+        }
+      },
+      "Microsoft.VisualStudio.Threading.Analyzers": {
+        "type": "Direct",
+        "requested": "[18.13.4, )",
+        "resolved": "18.13.4",
+        "contentHash": "R/EkzNp9FRxDC5m81PVtytvlXgy04CKEv6YL4gvcooK1/UcfFfMyN6dec27O4kcmRc7dhooZZ2jkRsE2Ajv9uw=="
+      },
+      "Roslynator.Analyzers": {
+        "type": "Direct",
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "lFppVWAiTJexpalVIBajH9A1zltVqcmke3cugu59PEGO0DMr4VrfOzW0ZlUs8a8hsFojbgUQF/aqltTzMjnewA=="
+      },
+      "SonarAnalyzer.CSharp": {
+        "type": "Direct",
+        "requested": "[10.38.0.16364, )",
+        "resolved": "10.38.0.16364",
+        "contentHash": "lbXCnpHwv0jJ0eqmkQ4IPxdS3ZQg82m0lTTLA3KZlds+m2rwziTBYwnjGAbM+nrmq/vdZoHV6dY52PeT2kJhOw=="
+      },
+      "xunit.analyzers": {
+        "type": "Direct",
+        "requested": "[2.4.0, )",
+        "resolved": "2.4.0",
+        "contentHash": "fJIX+GT2UvWVSQZao3edfm39+zRfOHbXVJoU/c0OON2C3fuyO2UWXqvwd/GfDeKbsmNAkHyS34VWtQv0wnydJw=="
+      },
+      "xunit.v3.aot": {
+        "type": "Direct",
+        "requested": "[4.0.4, )",
+        "resolved": "4.0.4",
+        "contentHash": "0T0ud18f07fhDzzQImeff+iLENGt3XQoUXLQ+VlODU45SaKTw/hPvG3cmFMaFGxshLc/AY7GUqhzZ+DI15LCrg==",
+        "dependencies": {
+          "xunit.v3.aot.mtp-v2": "[4.0.4]"
+        }
+      },
+      "Microsoft.ApplicationInsights": {
+        "type": "Transitive",
+        "resolved": "2.23.0",
+        "contentHash": "nWArUZTdU7iqZLycLKWe0TDms48KKGE6pONH2terYNa8REXiqixrMOkf1sk5DHGMaUTqONU2YkS4SAXBhLStgw=="
+      },
+      "Microsoft.DiaSymReader": {
+        "type": "Transitive",
+        "resolved": "2.2.10",
+        "contentHash": "zmGsm6b2y3STDa/Of7rdkkfTDV8VuGB8aCqIkLoJIQh5tL78K3zJ8OUyFKnfsaORXmGr9iOKwDkZfUjeXi+CwA=="
+      },
+      "Microsoft.Extensions.DependencyModel": {
+        "type": "Transitive",
+        "resolved": "10.0.10",
+        "contentHash": "rfZA1RjR021RPqSmIPovfz2aOd79TGqJ9BengbjnzIISOVwjLmuSDnhCMmiY/1c6iYvGolQ1iNGzkav0u11XEA=="
+      },
+      "Microsoft.Testing.Extensions.Telemetry": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "5BGGnfS4MRiftGjOhq7WAJqwf6NIpR8WbHidSFzxoJLMzLwERLDPsWO56VNeuKdhmwPrSSNrlNIXiRj40AeXTQ==",
+        "dependencies": {
+          "Microsoft.ApplicationInsights": "2.23.0",
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
+        }
+      },
+      "Microsoft.Testing.Extensions.TrxReport.Abstractions": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "Z/7g5CX3v4lk60s+QT52PS8SRiu9zNJ7KkICSAOea6UqIzDeGg6blXZO35LF1HKLwa8nITNKKRwHjEFBDBUD4g==",
+        "dependencies": {
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
+        }
+      },
+      "Microsoft.Testing.Platform": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "JG78yapjF3r3GUj5UWv3m6r4L5hhdusumlhSoO+bkUakMW4kAInn4q3ulnNy1tqNLiwfumFoukdd+NVGbC3A7g=="
+      },
+      "Microsoft.Testing.Platform.MSBuild": {
+        "type": "Transitive",
+        "resolved": "2.5.3",
+        "contentHash": "HmA8NReM+qPtk+CaYVT1WF24r0r0Xs1AXYItMZnjHysmv/5wtWvDamrIE8DCr/gCr4ZjptsmuV0ELoWHwY4l9w==",
+        "dependencies": {
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
+        }
+      },
+      "Mono.Cecil": {
+        "type": "Transitive",
+        "resolved": "0.11.6",
+        "contentHash": "f33RkDtZO8VlGXCtmQIviOtxgnUdym9xx/b1p9h91CRGOsJFxCFOFK1FDbVt1OCf1aWwYejUFa2MOQyFWTFjbA=="
+      },
+      "xunit.v3.aot.mtp-v2": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "b/YYqqTug3xonIgwmh9BC1XhyvOvjIBDxxUvh0V3LJ9ql1VtYSjuJBU1M/t1L4w8xGUHHoo/t1lIstTdbA5ydw==",
+        "dependencies": {
+          "xunit.analyzers": "2.4.0",
+          "xunit.v3.assert.aot": "[4.0.4]",
+          "xunit.v3.core.aot.mtp-v2": "[4.0.4]"
+        }
+      },
+      "xunit.v3.assert.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "1R1tNL3/4aarDcF0xPoSMEy1B6eWN/as+Q7OuV6+vgCgCPfJPk4x9NadG/2aHPNf2ZiE9iDfGP+DX1Vtp6yVLg=="
+      },
+      "xunit.v3.common.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "4DsoiShaFznPCLg+xV3xUBgwowXTqg6ZOm4BspEp7Js9VeyJq7YbQ1jLOlxpQM0mHcGp5VybnR3ZbeOHa/ZquA=="
+      },
+      "xunit.v3.core.aot.mtp-v2": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "IFkwNA4rP1nB6BTCtqRq7n3z28GNfqr52B2BreF/SHn1h+ZhwxiXYifJH1ochStjLpPZrdf3k/PoAlevpiIbDg==",
+        "dependencies": {
+          "Microsoft.Testing.Extensions.Telemetry": "2.5.3",
+          "Microsoft.Testing.Extensions.TrxReport.Abstractions": "2.5.3",
+          "Microsoft.Testing.Platform": "2.5.3",
+          "Microsoft.Testing.Platform.MSBuild": "2.5.3",
+          "xunit.v3.extensibility.core.aot": "[4.0.4]",
+          "xunit.v3.runner.inproc.console.aot": "[4.0.4]"
+        }
+      },
+      "xunit.v3.extensibility.core.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "GxXGAKow1DxLqk03ngTeZJGUKDxrzPXVQUKDNR0JQ09ca1Uh/jrEz9yyWrpMeCcmvmVDsNJJAlUB9k/9ZBYtlA==",
+        "dependencies": {
+          "xunit.v3.common.aot": "[4.0.4]"
+        }
+      },
+      "xunit.v3.runner.common.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "/0ltIh72octJwAPlWAji/Ohngz2kmy2M1tzqVpxs9HmQuql7Gs/q8O46u+Vi1y4ZISpxkCjKYt4NakQ/araMwA==",
+        "dependencies": {
+          "xunit.v3.common.aot": "[4.0.4]"
+        }
+      },
+      "xunit.v3.runner.inproc.console.aot": {
+        "type": "Transitive",
+        "resolved": "4.0.4",
+        "contentHash": "5yQ8RFN78T7nM6elInQCvIf3ZCBYVlYxd9B7RwHLQlDZMefBfK3qmhd6MDIILstqZYPC1BOHESwtETL+Yq7aMA==",
+        "dependencies": {
+          "xunit.v3.extensibility.core.aot": "[4.0.4]",
+          "xunit.v3.runner.common.aot": "[4.0.4]"
+        }
+      },
+      "snapshotassertions": {
+        "type": "Project",
+        "dependencies": {
+          "CoreAssertions": "[0.1.0, )"
+        }
+      },
+      "CoreAssertions": {
+        "type": "CentralTransitive",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "jncm4MV7dOv96dR/ak96NB692IFggEWJbc3H4O9WLPG838lXeNPa2hzMyTr3NMem5YJagPsYwicZhXb9/vNiPQ=="
+      }
+    }
+  }
+}

@@ -6,8 +6,8 @@ namespace SnapshotAssertions;
 
 /// <summary>
 /// Compares content with the expected text of an inline snapshot, a string literal in a C# source file, and in accept
-/// mode rewrites that literal when they differ. Test-framework adapters call it and translate the
-/// <see cref="InlineSnapshotResult"/> into their framework's pass/fail vocabulary.
+/// mode rewrites that literal when they differ. <c>MatchesInlineSnapshot(...)</c> calls it and gives the
+/// <see cref="InlineSnapshotResult"/> to the test framework.
 /// </summary>
 /// <remarks>
 /// Accept mode finds the call in the text the build compiled, by its method name on the recorded line in the calling

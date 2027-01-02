@@ -25,6 +25,12 @@ dotnet_diagnostic.MA0004.severity = none
 dotnet_diagnostic.CA2007.severity = none
 dotnet_diagnostic.VSTHRD200.severity = none
 
+# MSTest, NUnit and xUnit.net run public test classes only. A test name has underscores between the case and what it
+# expects. TUnit's test classes are internal, so these rules stay on there.
+[tests/SnapshotAssertions.{MSTest,NUnit,Xunit,Xunit.Aot}.{Tests,SmokeTest}/**.cs]
+dotnet_diagnostic.CA1515.severity = none
+dotnet_diagnostic.CA1707.severity = none
+
 # Assertion-DSL code: same exemption applies. The public surface of SnapshotAssertions.TUnit's
 # assertion chain (e.g. MatchesSnapshot) deliberately omits the Async suffix because the chain
 # is awaited as part of `await Assert.That(actual).MatchesSnapshot()`: adding "Async" would
